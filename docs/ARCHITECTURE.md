@@ -109,6 +109,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `integrations/harbor/local_auto_agent.py` | 275 | local CLI discovery and delegation to Harbor installed-agent adapters with required ATIF output |
 | `integrations/harbor/_agent_roles.py` | 50 | canonical MiniSWE role names and narrow compatibility aliases |
 | `integrations/harbor/_candidate_source.py` | 75 | exact candidate-source validation and archive-copy boundary |
+| `integrations/harbor/_codex_options.py` | 25 | typed Harbor CLI bindings for Codex seeds' candidate-configured context limits |
 | `integrations/harbor/_worker_environment.py` | 250 | typed task-environment file RPC with byte-only transfers and no candidate-selected host paths |
 | `integrations/harbor/isolated_candidate.py` | 325 | Harbor adapter proxy retaining candidate state in a private-file-isolated worker and scoping environment RPC to agent phases |
 | `integrations/harbor/_candidate_worker.py` | 175 | isolated candidate instance lifecycle and environment RPC client entrypoint |
@@ -139,7 +140,7 @@ each workspace, immutable there because it sits outside the mutable surface
 | `frozen/interfaces.py` | 375 | operator ABCs, registry, result schemas, and strict operator payload validation |
 | `frozen/sdk.py` | 350 | Python operator entrypoint and file-contract IO; no library algorithm policy |
 
-Total `src/evolve/` budget: **27740 lines**. The budget admits the read-only experiment viewer,
+Total `src/evolve/` budget: **27765 lines**. The budget admits the read-only experiment viewer,
 the explicit content-backed
 evaluation-contract boundaries, the opt-in in-place Harbor runtime, and the redacted trace-analysis
 boundary between rollout and feedback assembly; if the mechanism wants to

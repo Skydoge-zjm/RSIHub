@@ -2,24 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-import sys
+import shlex
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
 from conftest import run_evolve
-
-
-class FakeCliFlag:
-    def __init__(self, kwarg: str, **kwargs: Any) -> None:
-        self.kwarg = kwarg
-        self.kwargs = kwargs
+from harbor.agents.factory import AgentFactory
 
 
 class FakeCodex:
-    CLI_FLAGS: list[FakeCliFlag] = []
-
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         self.logs_dir = logs_dir
         self.model_name = model_name
@@ -56,10 +48,6 @@ class FakeCodex:
         self.base_setup_called = True
 
 
-class FakeBaseEnvironment:
-    pass
-
-
 class RecordingEnvironment:
     def __init__(self) -> None:
         self.uploads: list[tuple[Path, str]] = []
@@ -69,20 +57,7 @@ class RecordingEnvironment:
 
 
 def _install_fake_harbor(monkeypatch) -> None:
-    modules = {
-        "harbor": ModuleType("harbor"),
-        "harbor.agents": ModuleType("harbor.agents"),
-        "harbor.agents.installed": ModuleType("harbor.agents.installed"),
-        "harbor.agents.installed.base": ModuleType("harbor.agents.installed.base"),
-        "harbor.agents.installed.codex": ModuleType("harbor.agents.installed.codex"),
-        "harbor.environments": ModuleType("harbor.environments"),
-        "harbor.environments.base": ModuleType("harbor.environments.base"),
-    }
-    modules["harbor.agents.installed.base"].CliFlag = FakeCliFlag
-    modules["harbor.agents.installed.codex"].Codex = FakeCodex
-    modules["harbor.environments.base"].BaseEnvironment = FakeBaseEnvironment
-    for name, module in modules.items():
-        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr("harbor.agents.installed.codex.Codex", FakeCodex)
 
 
 def _load_target_agent(path: Path):
@@ -113,6 +88,56 @@ override_defaults = false
     return skills
 
 
+def test_codex_candidate_prompt_and_compaction_through_harbor_factory(tmp_path: Path) -> None:
+    target = tmp_path / "candidate"
+    _write_candidate_target(target, model="seed-model")
+    (target / "prompt.md").write_text("H0 marker: {{ instruction }}\n")
+
+    def load():
+        return AgentFactory.create_agent_from_import_path(
+            "seeds.codex.agent:HarborAgent",
+            logs_dir=tmp_path / "logs",
+            model_name="openai/test-model",
+            extra_env={"EVOLVE_CANDIDATE_SOURCE": str(target), "EVOLVE_CODEX_AUTH_MODE": "auth_json"},
+        )
+
+    h0 = load()
+    assert "H0 marker: solve me" in h0.render_instruction("solve me")
+    assert not any(
+        flag.startswith(("model_auto_compact_token_limit", "tool_output_token_limit="))
+        for flag in shlex.split(h0.build_cli_flags())
+    )
+
+    (target / "prompt.md").write_text("H1 marker: {{ instruction }}\n")
+    config = target / "codex.toml"
+    config.write_text(
+        config.read_text().replace("override_defaults = false", "override_defaults = true")
+        + (
+            'auto_compact_token_limit = 87000\nauto_compact_token_limit_scope = "body_after_prefix"\n'
+            "tool_output_token_limit = 6000\n"
+        )
+    )
+    h1 = load()
+    assert "H1 marker: solve me" in h1.render_instruction("solve me")
+    args = shlex.split(h1.build_cli_flags())
+    assert {value for flag, value in zip(args, args[1:], strict=False) if flag == "-c"} >= {
+        "model_auto_compact_token_limit=87000",
+        "model_auto_compact_token_limit_scope=body_after_prefix",
+        "tool_output_token_limit=6000",
+        "model_reasoning_effort=high",
+    }
+    config.write_text(config.read_text().replace("body_after_prefix", "unknown-scope"))
+    with pytest.raises(ValueError, match="auto_compact_token_limit_scope"):
+        load()
+
+
+def test_paper_poster_codex_prompt_through_harbor_factory(tmp_path: Path) -> None:
+    target = AgentFactory.create_agent_from_import_path(
+        "evals.skills.make-paper-poster.seed.agent:HarborAgent", logs_dir=tmp_path
+    )
+    assert "autonomous research-communication agent" in target.render_instruction("test task")
+
+
 def test_builtin_codex_wrapper_injects_skills_and_opt_in_compaction(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "experiment"
     result = run_evolve(
@@ -134,11 +159,6 @@ def test_builtin_codex_wrapper_injects_skills_and_opt_in_compaction(tmp_path: Pa
     assert agent.kwargs["version"] == "0.143.0"
     assert agent.kwargs["skills_dir"] == "/tmp/evolve-target-skills"
     assert "auto_compact_token_limit" not in agent.kwargs
-    assert {flag.kwarg for flag in agent.CLI_FLAGS} >= {
-        "auto_compact_token_limit",
-        "auto_compact_token_limit_scope",
-        "tool_output_token_limit",
-    }
 
     environment = RecordingEnvironment()
     asyncio.run(agent.setup(environment))
@@ -166,6 +186,7 @@ def test_builtin_codex_wrapper_injects_skills_and_opt_in_compaction(tmp_path: Pa
     assert unchanged == "codex plugin list"
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     auth_path = tmp_path / "home" / ".codex" / "auth.json"
     with pytest.raises(ValueError, match="auth.json does not exist"):
         agent._resolve_auth_json_path()
@@ -357,7 +378,7 @@ override_defaults = false
 
     assert agent.model_name == "candidate-model"
     assert agent.kwargs["reasoning_effort"] == "medium"
-    assert agent.kwargs["prompt_template_path"] == candidate_target / "prompt.md"
+    assert agent.kwargs["prompt_template_path"] == str(candidate_target / "prompt.md")
     environment = RecordingEnvironment()
     asyncio.run(agent.setup(environment))
     assert environment.uploads == [
@@ -387,7 +408,7 @@ def test_builtin_codex_wrapper_does_not_inherit_ambient_candidate_source(
     agent = module.HarborAgent(logs_dir=tmp_path / "logs", extra_env=extra_env)
 
     assert agent.model_name == "gpt-5.4"
-    assert agent.kwargs["prompt_template_path"] == module.MODULE_ROOT / "prompt.md"
+    assert agent.kwargs["prompt_template_path"] == str(module.MODULE_ROOT / "prompt.md")
 
 
 def test_builtin_codex_wrapper_rejects_malformed_candidate_environment(
@@ -439,9 +460,9 @@ def test_builtin_codex_wrapper_isolates_candidate_root_per_instance(tmp_path: Pa
     )
 
     assert first.model_name == "first-model"
-    assert first.kwargs["prompt_template_path"] == first_target / "prompt.md"
+    assert first.kwargs["prompt_template_path"] == str(first_target / "prompt.md")
     assert second.model_name == "second-model"
-    assert second.kwargs["prompt_template_path"] == second_target / "prompt.md"
+    assert second.kwargs["prompt_template_path"] == str(second_target / "prompt.md")
     first_environment = RecordingEnvironment()
     second_environment = RecordingEnvironment()
     asyncio.run(first.setup(first_environment))

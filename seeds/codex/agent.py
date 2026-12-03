@@ -12,10 +12,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from harbor.agents.installed.base import CliFlag
 from harbor.agents.installed.codex import Codex
 from harbor.environments.base import BaseEnvironment
 
+from evolve.integrations.harbor._codex_options import CodexCompactionOptions
 from evolve.integrations.harbor._time_budget import read_agent_time_budget
 
 MODULE_ROOT = Path(__file__).resolve().parent
@@ -52,28 +52,7 @@ def _table(settings: dict[str, Any], name: str) -> dict[str, Any]:
 class HarborAgent(Codex):
     """Codex with candidate-owned prompt, skills, and context policy."""
 
-    CLI_FLAGS = [
-        *Codex.CLI_FLAGS,
-        CliFlag(
-            "auto_compact_token_limit",
-            cli="-c",
-            type="int",
-            format="-c model_auto_compact_token_limit={value}",
-        ),
-        CliFlag(
-            "auto_compact_token_limit_scope",
-            cli="-c",
-            type="enum",
-            choices=["total", "body_after_prefix"],
-            format="-c model_auto_compact_token_limit_scope={value}",
-        ),
-        CliFlag(
-            "tool_output_token_limit",
-            cli="-c",
-            type="int",
-            format="-c tool_output_token_limit={value}",
-        ),
-    ]
+    options_model = CodexCompactionOptions
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         self._budget_logs_dir = logs_dir
@@ -94,7 +73,7 @@ class HarborAgent(Codex):
         kwargs.setdefault("reasoning_effort", codex.get("reasoning_effort", "high"))
         kwargs.setdefault("reasoning_summary", codex.get("reasoning_summary", "auto"))
         kwargs.setdefault("web_search", codex.get("web_search", "disabled"))
-        kwargs.setdefault("prompt_template_path", self._target_root / "prompt.md")
+        kwargs.setdefault("prompt_template_path", str(self._target_root / "prompt.md"))
         kwargs.setdefault("skills_dir", REMOTE_SKILLS_DIR if self._skills_enabled else None)
 
         if compaction.get("override_defaults", False):

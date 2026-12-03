@@ -7,9 +7,10 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from harbor.agents.installed.base import CliFlag
 from harbor.agents.installed.codex import Codex
 from harbor.environments.base import BaseEnvironment
+
+from evolve.integrations.harbor._codex_options import CodexCompactionOptions
 
 TARGET_ROOT = Path(__file__).resolve().parent
 REMOTE_SKILLS_DIR = "/tmp/evolve-target-skills"
@@ -30,28 +31,7 @@ def _table(settings: dict[str, Any], name: str) -> dict[str, Any]:
 class HarborAgent(Codex):
     """Codex with a candidate-owned paper-poster Skill."""
 
-    CLI_FLAGS = [
-        *Codex.CLI_FLAGS,
-        CliFlag(
-            "auto_compact_token_limit",
-            cli="-c",
-            type="int",
-            format="-c model_auto_compact_token_limit={value}",
-        ),
-        CliFlag(
-            "auto_compact_token_limit_scope",
-            cli="-c",
-            type="enum",
-            choices=["total", "body_after_prefix"],
-            format="-c model_auto_compact_token_limit_scope={value}",
-        ),
-        CliFlag(
-            "tool_output_token_limit",
-            cli="-c",
-            type="int",
-            format="-c tool_output_token_limit={value}",
-        ),
-    ]
+    options_model = CodexCompactionOptions
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         settings = _settings()
@@ -69,7 +49,7 @@ class HarborAgent(Codex):
         kwargs.setdefault("reasoning_effort", codex.get("reasoning_effort", "high"))
         kwargs.setdefault("reasoning_summary", codex.get("reasoning_summary", "auto"))
         kwargs.setdefault("web_search", codex.get("web_search", "disabled"))
-        kwargs.setdefault("prompt_template_path", TARGET_ROOT / "prompt.md")
+        kwargs.setdefault("prompt_template_path", str(TARGET_ROOT / "prompt.md"))
         kwargs.setdefault("skills_dir", REMOTE_SKILLS_DIR if self._skills_enabled else None)
 
         if compaction.get("override_defaults", False):
