@@ -22,6 +22,7 @@ class ToolEvents:
     def __init__(self, path: Path):
         self.path = path
         self.offset = 0
+        self.turn_complete = False
 
     def poll(self, clock: ModelClock) -> None:
         if not self.path.exists():
@@ -38,6 +39,10 @@ class ToolEvents:
                     event = json.loads(line)
                 except (ValueError, UnicodeError):
                     continue
+                if event.get("type") == "turn.completed":
+                    self.turn_complete = True
+                elif event.get("type") == "turn.started":
+                    self.turn_complete = False
                 item = event.get("item") or {}
                 kind = str(item.get("type", ""))
                 if "collab" in kind or "subagent" in kind:
@@ -57,7 +62,9 @@ async def supervise(run, clock: ModelClock, directory: Path):
     temp = path.with_suffix(".tmp")
 
     def publish():
-        temp.write_text(json.dumps(clock.snapshot()) + "\n", encoding="utf-8")
+        temp.write_text(
+            json.dumps({**clock.snapshot(), "agent_phase_wall_s": clock.now() - clock.started}) + "\n", encoding="utf-8"
+        )
         temp.replace(path)
 
     work = asyncio.create_task(run)
@@ -72,6 +79,16 @@ async def supervise(run, clock: ModelClock, directory: Path):
                     clock.fail("agent finished without a settled Responses request")
                     clock.check()
                 return result
+            if events.turn_complete and clock.final_message and not clock.pending and not clock.tools:
+                # The CLI may spend several seconds flushing telemetry and copying
+                # logs after the last actionable turn. Seal the proxy before cleanup.
+                clock.stop()
+                publish()
+                try:
+                    return await asyncio.wait_for(asyncio.shield(work), timeout=90)
+                except TimeoutError as exc:
+                    clock.error = ClockMeteringError("Codex cleanup exceeded its 90s wall limit")
+                    raise clock.error from exc
             if clock.updated - last >= 1:
                 publish()
                 last = clock.updated
@@ -154,7 +171,13 @@ class ClockedSingleStepTrial(SingleStepTrial):
                 return await supervise(original(**arguments), clock, self.paths.trial_dir)
             finally:
                 ctx = arguments["context"]
-                ctx.metadata = {**(ctx.metadata or {}), "agent_clock": clock.snapshot()}
+                ctx.metadata = {
+                    **(ctx.metadata or {}),
+                    "agent_clock": {
+                        **clock.snapshot(),
+                        "agent_phase_wall_s": clock.now() - clock.started,
+                    },
+                }
 
         # Harbor retains its network, log sync, setup and verifier phase scopes.
         try:

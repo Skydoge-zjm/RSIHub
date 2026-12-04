@@ -36,6 +36,7 @@ class ModelClock:
         self.non_model = self.pure_wait = 0.0
         self.tokens = self.calls = 0
         self.pending = False
+        self.final_message = False
         self.tools: set[str] = set()
         self.subagent_seen = False
         self.stopped: float | None = None
@@ -94,6 +95,7 @@ class ModelClock:
             self.expire()
         self.calls += 1
         self.pending = True
+        self.final_message = False
         return cap
 
     def settle(self, usage: Any, cap: int) -> None:
@@ -121,7 +123,7 @@ class ModelClock:
             "reasoning_effort": self.effort,
             "tokens_per_second": self.rate,
             "limit_s": self.limit,
-            "remaining_s": remaining,
+            "remaining_s": 0.0 if isinstance(self.error, ClockExpired) else remaining,
             "elapsed_s": self.non_model + self.tokens / self.rate,
             "wall_elapsed_s": self.updated - self.started,
             "non_model_s": self.non_model,

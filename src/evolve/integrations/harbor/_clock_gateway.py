@@ -114,6 +114,17 @@ class ClockGateway:
                     raise ClockMeteringError("upstream did not complete generation")
                 clock.settle(packet.get("usage"), cap)
                 settled = True
+                items = packet.get("output") or []
+                clock.final_message = (
+                    packet["status"] == "completed"
+                    and any(
+                        x.get("type") == "message"
+                        and x.get("role") == "assistant"
+                        and x.get("phase") in (None, "final_answer")
+                        for x in items
+                    )
+                    and all(x.get("type") in ("message", "reasoning") for x in items)
+                )
                 if content_type is None:
                     raise ClockMeteringError("usage recovered after upstream stream loss")
                 if packet["usage"]["output_tokens"] == cap and clock.remaining * clock.rate < 1:

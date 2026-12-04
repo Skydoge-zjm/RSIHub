@@ -100,6 +100,8 @@ def test_real_codex_reference_deadline(tmp_path):
                 "RSIHUB_CLOCK_UPSTREAM": str(server.make_url("")),
                 "RSIHUB_CLOCK_CREDENTIAL": "synthetic",
                 "RSIHUB_CLOCK_PROXY": "",
+                "HARBOR_RESOURCE_CPU_SLOTS": "4",
+                "HARBOR_RESOURCE_MEMORY_MB": "4096",
                 "RSIHUB_RESOURCE_LOG": str(tmp_path / "resources.log"),
                 "LITELLM_LOCAL_MODEL_COST_MAP": "True",
             }
