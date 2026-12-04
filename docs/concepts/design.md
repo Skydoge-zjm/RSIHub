@@ -268,7 +268,9 @@ Overlapping model generations yield an uncertified trial.
 
 Each trial's `agent-clock.json` and agent result metadata contain actual wall
 time, pure model wait, non-model and reference time, token usage, remaining
-budget and the stop reason. The per-trial `model-clock.jsonl` records settlements.
+budget and the stop reason. The per-trial `model-clock.jsonl` and suite-level
+`<suite>.model.jsonl` retain request starts, transport attempts, duration and
+provider-reported usage alongside reference-time settlements.
 A terminal assistant response and Codex's completed-turn event seal the clock.
 The result also records the full agent-phase wall time including CLI cleanup.
 A transport or metering failure has no valid reward. Budget exhaustion uses

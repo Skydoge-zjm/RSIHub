@@ -284,6 +284,7 @@ async def run_one(key: str, run_root: Path) -> int:
         "RSIHUB_CLOCK_UPSTREAM": upstream,
         "RSIHUB_CLOCK_CREDENTIAL": credential,
         "RSIHUB_CLOCK_PROXY": proxy,
+        "RSIHUB_CLOCK_JOURNAL": str(run_root / f"{key}.model.jsonl"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARBOR_RESOURCE_CPU_SLOTS": "24",
         "HARBOR_RESOURCE_MEMORY_MB": "28672",

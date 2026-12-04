@@ -80,7 +80,14 @@ def test_gateway_holds_tool_until_usage_and_isolates_eight_trials(tmp_path):
         async with TestServer(app) as provider, ClientSession() as client:
 
             async def one(idx):
-                g = ClockGateway(client, str(provider.make_url("")), "mock", None, tmp_path / f"{idx}.jsonl")
+                g = ClockGateway(
+                    client,
+                    str(provider.make_url("")),
+                    "mock",
+                    None,
+                    tmp_path / f"{idx}.jsonl",
+                    tmp_path / "suite.jsonl",
+                )
                 g.clock = ModelClock(20 + idx, MODEL, "high", lambda: 0.0)
                 async with TestClient(TestServer(g.app())) as cli:
                     res = await cli.post("/v1/responses", json={**BODY, "stream": True}, headers=AUTH)
@@ -101,6 +108,14 @@ def test_gateway_holds_tool_until_usage_and_isolates_eight_trials(tmp_path):
                 terminal.set()
                 await asyncio.gather(*tasks, return_exceptions=True)
             assert sorted(caps) == [(20 + i) * 40 for i in range(8)]
+            rows = [json.loads(line) for line in (tmp_path / "suite.jsonl").read_text().splitlines()]
+            by_request = {event["seq"]: [] for event in rows}
+            for event in rows:
+                by_request[event["seq"]].append(event["event"])
+                if event["event"] == "end":
+                    assert event["usage"]["output_tokens"] == 400 and event["status"] == 200
+            assert len(by_request) == 8
+            assert all(events == ["start", "transport", "end"] for events in by_request.values())
             for i, (wire, receipt) in enumerate(results):
                 assert "function_call" in wire
                 assert receipt["remaining_s"] == 10 + i

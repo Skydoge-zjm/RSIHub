@@ -3,7 +3,10 @@
 import asyncio
 import json
 import tempfile
+import time
 import uuid
+from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,38 +14,85 @@ from aiohttp import ClientError, ClientResponse, ClientSession, web
 
 from ._model_clock import MAX_OUTPUT_TOKENS, ClockExpired, ClockMeteringError, ModelClock
 
+_REQUESTS = count(1)
+
 
 class ClockGateway:
-    def __init__(self, client: ClientSession, upstream: str, api_key: str, proxy: str | None, journal: Path):
+    def __init__(
+        self,
+        client: ClientSession,
+        upstream: str,
+        api_key: str,
+        proxy: str | None,
+        journal: Path,
+        suite_journal: Path | None = None,
+    ):
         self.client = client
         self.endpoint = upstream.rstrip("/") + "/responses"
         self.headers = {"Authorization": "Bearer " + api_key, "api-key": api_key, "Accept-Encoding": "identity"}
         self.proxy = proxy
         self.journal = journal
+        self.suite_journal = suite_journal
         self.clock: ModelClock | None = None
 
-    async def open_response(self, body: dict) -> ClientResponse:
+    def note(self, seq: int, event: str, **fields):
+        line = (
+            json.dumps(
+                {
+                    "at": datetime.now(UTC).isoformat(),
+                    "seq": seq,
+                    "event": event,
+                    "trial": self.journal.parent.name,
+                    **fields,
+                }
+            )
+            + "\n"
+        )
+        for path in (self.journal, self.suite_journal):
+            if path is not None:
+                with path.open("a", encoding="utf-8") as file:
+                    file.write(line)
+
+    async def open_response(self, body: dict, seq: int) -> ClientResponse:
         headers = {**self.headers, "Idempotency-Key": uuid.uuid4().hex}
         routes = (None, self.proxy, None, self.proxy) if self.proxy else (None, None)
         for i, route in enumerate(routes):
+            started = time.monotonic()
+            route_name = "proxy" if route else "direct"
             try:
                 response = await self.client.post(
                     self.endpoint, json=body, headers=headers, proxy=route, allow_redirects=False
                 )
-            except (ClientError, OSError, TimeoutError):
+            except (ClientError, OSError, TimeoutError) as exc:
+                self.note(
+                    seq,
+                    "transport",
+                    attempt=i + 1,
+                    route=route_name,
+                    error=type(exc).__name__,
+                    seconds=time.monotonic() - started,
+                )
                 if i + 1 == len(routes):
                     raise
             else:
+                self.note(
+                    seq,
+                    "transport",
+                    attempt=i + 1,
+                    route=route_name,
+                    status=response.status,
+                    seconds=time.monotonic() - started,
+                )
                 if response.status not in (429, 502, 503, 504) or i + 1 == len(routes):
                     return response
                 response.close()
             await asyncio.sleep(2**i)
         raise AssertionError("no upstream route")
 
-    async def receive(self, body: dict, spool: tempfile.SpooledTemporaryFile) -> tuple[dict, str | None]:
+    async def receive(self, body: dict, spool: tempfile.SpooledTemporaryFile, seq: int) -> tuple[dict, str | None]:
         response_id = None
         with_stream = bool(body.get("stream"))
-        async with await self.open_response(body) as res:
+        async with await self.open_response(body, seq) as res:
             if res.status != 200:
                 raise ClockMeteringError(f"upstream HTTP {res.status}")
             if not with_stream:
@@ -94,14 +144,17 @@ class ClockGateway:
         packet = {}
         response = None
         settled = False
+        seq = next(_REQUESTS)
+        started = time.monotonic()
         try:
             cap = clock.begin(body, MAX_OUTPUT_TOKENS[clock.model])
+            self.note(seq, "start", model=clock.model, effort=clock.effort, max_output_tokens=cap)
             body["max_output_tokens"] = cap
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as spool:
                 if body.get("stream"):
                     response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
                     await response.prepare(req)
-                receive = asyncio.create_task(self.receive(body, spool))
+                receive = asyncio.create_task(self.receive(body, spool, seq))
                 try:
                     while response is not None and not receive.done():
                         await asyncio.wait((receive,), timeout=10)
@@ -130,7 +183,6 @@ class ClockGateway:
                     raise ClockMeteringError("usage recovered after upstream stream loss")
                 if packet["usage"]["output_tokens"] == cap and clock.remaining * clock.rate < 1:
                     clock.expire()
-                self.record(clock, packet, cap)
                 spool.seek(0)
                 if response is None:
                     response = web.StreamResponse(headers={"Content-Type": content_type})
@@ -147,25 +199,26 @@ class ClockGateway:
                     return response
             if clock.error is None:
                 clock.fail(str(exc) if isinstance(exc, ClockMeteringError) else type(exc).__name__)
-            self.record(clock, packet, cap)
             if response is not None and response.prepared:
                 response.force_close()
                 return response
             return web.json_response({"error": {"message": str(clock.error or "agent phase closed")}}, status=409)
 
-    def record(self, clock: ModelClock, packet: dict, cap: int | None) -> None:
-        with self.journal.open("a", encoding="utf-8") as file:
-            file.write(
-                json.dumps(
-                    {
-                        "response_id": packet.get("id"),
-                        "reported_model": packet.get("model"),
-                        "response_output_tokens": (packet.get("usage") or {}).get("output_tokens"),
-                        "cap": cap,
-                        **clock.snapshot(),
-                    }
-                )
-                + "\n"
+        finally:
+            facts = clock.snapshot()
+            facts["metering_status"] = facts.pop("status")
+            self.note(
+                seq,
+                "end",
+                response_id=packet.get("id"),
+                reported_model=packet.get("model"),
+                state=packet.get("status"),
+                usage=packet.get("usage"),
+                seconds=time.monotonic() - started,
+                status=200 if packet else None,
+                error=str(clock.error) if clock.error else None,
+                cap=cap,
+                **facts,
             )
 
     async def budget(self, request: web.Request) -> web.Response:
