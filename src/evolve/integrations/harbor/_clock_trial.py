@@ -150,7 +150,20 @@ class ClockedSingleStepTrial(SingleStepTrial):
         finally:
             self._socket_dir.cleanup()
 
+    def _init_agent_environment(self):
+        # Harbor 0.27 normally downloads logs after the phase. Mount just the
+        # agent log so tool intervals and turn.completed are visible live.
+        dest = str(self.agent_env_paths.agent_dir)
+        mounts = [m for m in self.config.environment.mounts or [] if m["target"] != dest]
+        self.config.environment.mounts = [
+            *mounts,
+            {"type": "bind", "source": str(self.paths.agent_dir.resolve()), "target": dest},
+        ]
+        super()._init_agent_environment()
+
     async def _run_agent_phase(self, *, timeout_sec, **kwargs):
+        if not self.agent_environment.is_path_mounted(self.agent_env_paths.agent_dir, self.paths.agent_dir):
+            raise ClockMeteringError("live Codex event log is unavailable")
         model = (self.config.agent.model_name or "").rsplit("/", 1)[-1]
         effort = self.config.agent.kwargs.get("reasoning_effort")
         if (
