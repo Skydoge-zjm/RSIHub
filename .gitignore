@@ -32,7 +32,7 @@ junit.xml
 .env
 .env.*
 !.env.example
-!/scripts/examples/codex_baseline/.env.gpt-relay.example
+providers.toml
 gpt-relay.env
 model_providers.local.toml
 *.local

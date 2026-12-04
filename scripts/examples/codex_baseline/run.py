@@ -17,7 +17,13 @@ from pathlib import Path
 import yaml
 from harbor.models.job.config import JobConfig
 
-from evolve.integrations.harbor._model_clock import MAX_OUTPUT_TOKENS, MODE, RATE_CONFIG_TEXT, RATE_SNAPSHOT_ENV, RATES
+from evolve.integrations.harbor._model_clock import (
+    MODE,
+    MODEL_INFO_TEXT,
+    RATE_SNAPSHOT_ENV,
+    ModelProfile,
+    parse_model_profiles,
+)
 from evolve.integrations.harbor._model_selection import (
     ModelSelection,
     config_path,
@@ -65,6 +71,7 @@ def make_config(
     package_proxy: str,
     model: str,
     effort: str,
+    context_window: int,
 ) -> dict:
     dataset, suite_marker = SUITES[key]
     tasks = task_dirs(dataset)
@@ -81,7 +88,7 @@ def make_config(
         "OPENAI_API_BASE": BASE_URL,
         "RSI_SUITE": suite_marker,
         "CODEX_MANAGED_PACKAGE_ROOT": "/opt/rsi-codex-vendor",
-        "MODEL_CONTEXT_WINDOW": "1000000",
+        "MODEL_CONTEXT_WINDOW": str(context_window),
         "MODEL_CATALOG_JSON": "/opt/rsi-trial/cc-switch-model-catalog.json",
         "NO_PROXY": "localhost,127.0.0.1",
         "no_proxy": "localhost,127.0.0.1",
@@ -205,8 +212,14 @@ test "$status" -eq 2
     return {"tested": len(images), "passed": len(images) - len(failures), "failed": failures}
 
 
-def write_configs(run_root: Path, assets: Path, selection: ModelSelection, plan: dict) -> None:
-    model, effort = selection.clock_model, selection.effort
+def write_configs(
+    run_root: Path, assets: Path, selection: ModelSelection, plan: dict, profiles: dict[str, ModelProfile]
+) -> None:
+    model = selection.clock_model
+    profile = profiles.get(model)
+    if profile is None:
+        raise ValueError(f"Add profile {model!r} to model_info.toml.")
+    effort = profile.reasoning_effort
     selected = selection.receipt() if selection.provider is not None else None
     package_proxy = plan["network"]["proxy_url"]
     run_root.mkdir(parents=True, exist_ok=True)
@@ -221,11 +234,12 @@ def write_configs(run_root: Path, assets: Path, selection: ModelSelection, plan:
             previous.get("reasoning_effort"),
             previous.get("tokens_per_second"),
             previous.get("model_max_output_tokens"),
-        ) != (effort, RATES[model, effort], MAX_OUTPUT_TOKENS[model]):
+            previous.get("model_context_window"),
+        ) != (effort, profile.tokens_per_second, profile.max_output_tokens, profile.context_window):
             raise SystemExit("The model's clock profile differs from the recorded run. Use a new run directory.")
     configs = {}
     for key in SUITES:
-        config = make_config(key, run_root, assets, package_proxy, model, effort)
+        config = make_config(key, run_root, assets, package_proxy, model, effort, profile.context_window)
         (run_root / f"{key}.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         configs[key] = config
     images = required_images(configs)
@@ -238,11 +252,13 @@ def write_configs(run_root: Path, assets: Path, selection: ModelSelection, plan:
     manifest = {
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "agent_clock": MODE,
-        "reference_rates": {f"{name}/{level}": rate for (name, level), rate in RATES.items()},
-        "tokens_per_second": RATES[model, effort],
+        "reference_rates": {
+            f"{name}/{item.reasoning_effort}": item.tokens_per_second for name, item in profiles.items()
+        },
+        "tokens_per_second": profile.tokens_per_second,
         "model": model,
-        "model_context_window": 1_000_000,
-        "model_max_output_tokens": MAX_OUTPUT_TOKENS[model],
+        "model_context_window": profile.context_window,
+        "model_max_output_tokens": profile.max_output_tokens,
         "reasoning_effort": effort,
         "target": "Codex CLI 0.173.0",
         "repetitions_per_task": 1,
@@ -280,14 +296,14 @@ def ensure_package_relay(plan: dict) -> None:
     )
 
 
-async def run_one(key: str, run_root: Path, plan: dict, selection: ModelSelection) -> int:
+async def run_one(key: str, run_root: Path, plan: dict, selection: ModelSelection, model_info_text: str) -> int:
     rel = plan["network"]["proxy_relay"]
     proxy = f"http://{rel['upstream_host']}:{rel['upstream_port']}"
     env = {
         **os.environ,
         "PYTHONPATH": str(SOURCE_DIR),
         "RSIHUB_AGENT_CLOCK": MODE,
-        RATE_SNAPSHOT_ENV: RATE_CONFIG_TEXT,
+        RATE_SNAPSHOT_ENV: model_info_text,
         "RSIHUB_CLOCK_UPSTREAM": selection.base_url,
         "RSIHUB_CLOCK_CREDENTIAL": selection.api_key,
         "RSIHUB_CLOCK_API_MODEL": selection.api_model,
@@ -343,12 +359,12 @@ async def run_one(key: str, run_root: Path, plan: dict, selection: ModelSelectio
                 await process.wait()
 
 
-async def run(run_root: Path, suites: list[str], plan: dict, selection: ModelSelection) -> int:
+async def run(run_root: Path, suites: list[str], plan: dict, selection: ModelSelection, model_info_text: str) -> int:
     ensure_package_relay(plan)
     codes = []
     for key in suites:
         started = time.time()
-        code = await run_one(key, run_root, plan, selection)
+        code = await run_one(key, run_root, plan, selection, model_info_text)
         print(f"[{key}] finished exit={code} elapsed={time.time() - started:.1f}s", flush=True)
         codes.append(code)
     return 0 if all(code == 0 for code in codes) else 1
@@ -356,7 +372,7 @@ async def run(run_root: Path, suites: list[str], plan: dict, selection: ModelSel
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--experiment", type=Path, help="TOML with providers_file, provider and model")
+    parser.add_argument("--experiment", type=Path, help="TOML selecting a provider and model")
     parser.add_argument("--run-root", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--suite", choices=["all", *SUITES])
@@ -367,16 +383,25 @@ def main() -> int:
         plan = read_plan()
         experiment_path = args.experiment.expanduser().resolve() if args.experiment else None
         experiment = read_toml(experiment_path) if experiment_path else {}
-        if set(experiment) - {"provider", "model", "providers_file", "suite", "run_root"}:
-            parser.error("experiment fields are provider, model, providers_file, suite and run_root")
-        if experiment_path is not None:
-            provider = required_text(experiment.get("provider"), "provider")
-            model = args.model or required_text(experiment.get("model"), "model")
-            providers_file = required_text(experiment.get("providers_file"), "providers_file")
-            selection = select_model(config_path(experiment_path.parent, providers_file), provider, model)
-        else:
+        fields = {"provider", "model", "providers_file", "model_info_file", "suite", "run_root"}
+        if set(experiment) - fields:
+            parser.error(f"experiment fields are {', '.join(sorted(fields))}")
+        if experiment_path is None:
+            model_info_text = MODEL_INFO_TEXT
             env_file = required_text(plan.get("api_env_file"), "api_env_file in configs/experiment.yaml")
             selection = legacy_model(Path(env_file).expanduser(), args.model or "deepseek-flash")
+        else:
+            config_dir = experiment_path.parent
+            model_info_file = config_path(
+                config_dir, required_text(experiment.get("model_info_file", "model_info.toml"), "model_info_file")
+            )
+            model_info_text = model_info_file.read_text(encoding="utf-8-sig")
+            providers_file = config_path(
+                config_dir, required_text(experiment.get("providers_file", "providers.toml"), "providers_file")
+            )
+            provider = required_text(experiment.get("provider"), "provider")
+            model = args.model or required_text(experiment.get("model"), "model")
+            selection = select_model(providers_file, tomllib.loads(model_info_text), provider, model)
         run_root = args.run_root
         if run_root is None and experiment_path is not None:
             if "run_root" in experiment:
@@ -390,14 +415,15 @@ def main() -> int:
         if suite not in ("all", *SUITES):
             parser.error("suite must be all, tb21 or deepswe11")
         assets = (args.assets or TEMPLATE_ASSETS).expanduser().resolve()
-        write_configs(run_root, assets, selection, plan)
+        profiles = parse_model_profiles(tomllib.loads(model_info_text))
+        write_configs(run_root, assets, selection, plan, profiles)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(json.loads((run_root / "manifest.json").read_text()), indent=2))
     if args.check:
         return 0
     suites = list(SUITES) if suite == "all" else [suite]
-    return asyncio.run(run(run_root, suites, plan, selection))
+    return asyncio.run(run(run_root, suites, plan, selection, model_info_text))
 
 
 if __name__ == "__main__":

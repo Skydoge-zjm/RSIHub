@@ -5,44 +5,59 @@ import os
 import time
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 MODE = "model-rate-v1"
-RATE_CONFIG_FILE = Path(__file__).with_name("model_rates.toml")
+MODEL_INFO_FILE = Path(__file__).with_name("model_info.toml")
 RATE_SNAPSHOT_ENV = "RSIHUB_CLOCK_RATE_SNAPSHOT"
 
 
-def parse_rate_config(text: str) -> tuple[dict[tuple[str, str], float], dict[str, int]]:
-    profiles = tomllib.loads(text)
-    if not profiles:
-        raise ValueError("model_rates.toml must define at least one model")
-    rates, limits = {}, {}
+@dataclass(frozen=True)
+class ModelProfile:
+    reasoning_effort: str
+    tokens_per_second: float
+    max_output_tokens: int
+    context_window: int
+
+
+def parse_model_profiles(info: dict) -> dict[str, ModelProfile]:
+    if set(info) - {"profiles", "models"}:
+        raise ValueError("model_info.toml accepts only profiles and models.")
+    profiles = info.get("profiles")
+    if not isinstance(profiles, dict) or not profiles:
+        raise ValueError("model_info.toml requires at least one profile.")
+    resolved = {}
     for model, profile in profiles.items():
         if not isinstance(profile, dict) or set(profile) != {
             "reasoning_effort",
             "tokens_per_second",
             "max_output_tokens",
+            "context_window",
         }:
             raise ValueError(
-                f"model_rates.toml: {model!r} requires reasoning_effort, tokens_per_second and max_output_tokens"
+                f"Profile {model!r} requires reasoning_effort, tokens_per_second, max_output_tokens and context_window."
             )
         effort, rate, limit = profile["reasoning_effort"], profile["tokens_per_second"], profile["max_output_tokens"]
         if not model.strip() or not isinstance(effort, str) or not effort.strip():
-            raise ValueError(f"model_rates.toml: empty model or reasoning_effort for {model!r}")
+            raise ValueError(f"Profile {model!r} requires a model name and reasoning_effort.")
         if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
-            raise ValueError(f"model_rates.toml: {model!r} tokens_per_second must be positive and finite")
+            raise ValueError(f"Profile {model!r} tokens_per_second must be positive and finite.")
         if type(limit) is not int or limit < 1:
-            raise ValueError(f"model_rates.toml: {model!r} max_output_tokens must be a positive integer")
-        rates[model, effort], limits[model] = rate, limit
-    return rates, limits
+            raise ValueError(f"Profile {model!r} max_output_tokens must be a positive integer.")
+        context_window = profile["context_window"]
+        if type(context_window) is not int or context_window < 1:
+            raise ValueError(f"Profile {model!r} context_window must be a positive integer.")
+        resolved[model] = ModelProfile(effort, rate, limit, context_window)
+    return resolved
 
 
 # Both Harbor subprocesses receive the exact TOML read by the launcher.
-RATE_CONFIG_TEXT = os.environ.get(RATE_SNAPSHOT_ENV)
-if RATE_CONFIG_TEXT is None:
-    RATE_CONFIG_TEXT = RATE_CONFIG_FILE.read_text(encoding="utf-8-sig")
-RATES, MAX_OUTPUT_TOKENS = parse_rate_config(RATE_CONFIG_TEXT)
+MODEL_INFO_TEXT = os.environ.get(RATE_SNAPSHOT_ENV)
+if MODEL_INFO_TEXT is None:
+    MODEL_INFO_TEXT = MODEL_INFO_FILE.read_text(encoding="utf-8-sig")
+MODEL_PROFILES = parse_model_profiles(tomllib.loads(MODEL_INFO_TEXT))
 
 
 class ClockMeteringError(RuntimeError):
@@ -59,7 +74,10 @@ class ModelClock:
             raise ValueError("model-rate evaluation requires a positive finite agent limit")
         self.model = model
         self.effort = effort
-        self.rate = RATES[model, effort]
+        self.profile = MODEL_PROFILES[model]
+        if effort != self.profile.reasoning_effort:
+            raise ValueError(f"Model {model!r} requires reasoning effort {self.profile.reasoning_effort!r}.")
+        self.rate = self.profile.tokens_per_second
         self.limit = limit
         self.now = now
         self.started = self.updated = now()

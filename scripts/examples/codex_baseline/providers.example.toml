@@ -1,0 +1,10 @@
+# Copy to providers.toml and fill in the provider credentials.
+# Model registrations and profiles live in model_info.toml.
+
+[providers.deepseek-official]
+base_url = ""
+api_key = ""
+
+[providers.gpt-relay]
+base_url = ""
+api_key = ""

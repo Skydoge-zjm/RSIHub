@@ -37,7 +37,7 @@ def test_release_wheel_has_one_resource_owner_and_complete_metadata() -> None:
             "evolve/library/PROTOCOL.md",
             "evolve/library/__init__.py",
             "evolve/frozen/config.py",
-            "evolve/integrations/harbor/model_rates.toml",
+            "evolve/integrations/harbor/model_info.toml",
             "evolve/runtime/sandbox_supervisor.py",
             "evolve/runtime/sandbox_io.py",
             "evolve/runtime/policy.py",

@@ -251,31 +251,33 @@ set.
 
 The Codex baseline runner at `scripts/examples/codex_baseline/run.py` enables
 `model-rate-v1` on the xd610 dataset and Codex installation. Pass
-`--experiment` with a TOML file that selects `provider` and `model` from
-`providers_file`. See the `*.example.toml` files alongside the runner. A
-provider supplies a Responses API `base_url` and `api_key`, either inline in the
-private TOML or through `api_env_file` with `OPENAI_BASE_URL` and
-`OPENAI_API_KEY`. The experiment and provider files resolve relative references
-from their own directories.
+`--experiment` with a TOML file that selects `provider` and `model`.
+Keep `providers.toml` and `model_info.toml` next to it, or specify paths
+via `providers_file` and `model_info_file`. Relative paths resolve from
+the experiment file's directory. Use the example files alongside the
+runner and copy `src/evolve/integrations/harbor/model_info.toml` as the
+model configuration.
 
-Model aliases are scoped to a provider. `api_model` optionally overrides the
-identifier sent upstream. `clock_model` optionally points to a clock profile
-whose name differs from the local alias. The gateway uses the selected
-provider's credentials, and `manifest.json` records the selection and an
+`providers.toml` holds the Responses API `base_url` and `api_key`
+for each provider under `[providers.<provider>]`.
+`model_info.toml` registers local aliases under `[models.<provider>.<alias>]`.
+For model names containing periods, quote the name in the TOML table path.
+`api_model` selects a different ID for the upstream API. `clock_model`
+selects a different shared profile under `[profiles.<model>]`. Both
+default to the local alias. The manifest records the selection and an
 endpoint fingerprint. The default run directory groups results by provider
 and model. Changing a recorded provider or endpoint requires a new run
-directory. The `--model` and `--run-root` invocation remains available for
-the single endpoint in the legacy `configs/experiment.yaml`.
+directory. The legacy single-endpoint invocation uses the `api_env_file`
+in `configs/experiment.yaml` and the packaged model profiles.
 
 Each main agent gets the task's Harbor limit in reference seconds. The
 trial's private Responses gateway charges total output tokens (reasoning included)
-using the model's `tokens_per_second` in
-`src/evolve/integrations/harbor/model_rates.toml`. Each TOML section selects
-the API model ID, reasoning effort and per-request output limit. The launcher
-passes the same startup snapshot to both suites and records the rates in
-`manifest.json`. Use a new run directory when changing the selected model's
-profile. Each request reserves
-whole remaining tokens and respects the client's smaller cap. Actionable output
+using the shared profile's `tokens_per_second`. The profile also specifies
+reasoning effort, context window and per-request output limit. The launcher
+passes the same startup snapshot to both suites and records the selected
+profile in `manifest.json`. Use a new run directory when changing the
+profile. Each request reserves whole remaining tokens and respects the
+client's smaller cap. Actionable output
 is released after usage settlement. A capped response which uses the last whole
 token and leaves less than one token of time is treated as exhausted.
 Non-model agent time uses a monotonic clock. Overlapping active Codex tool

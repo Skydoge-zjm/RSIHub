@@ -1,0 +1,38 @@
+# Profiles define the shared settings for each model across providers.
+# Count generated tokens per second, including reasoning.
+
+# DeepSeek V4.1 Flash 1017
+[profiles.deepseek-flash]
+reasoning_effort = "high"
+tokens_per_second = 200
+max_output_tokens = 393_216
+context_window = 1_000_000
+
+[profiles.gpt-6-luna]
+reasoning_effort = "high"
+tokens_per_second = 120
+max_output_tokens = 128_000
+context_window = 1_000_000
+
+[profiles."gpt-6.1-terra"]
+reasoning_effort = "high"
+tokens_per_second = 40
+max_output_tokens = 128_000
+context_window = 1_000_000
+
+[profiles."gpt-6.2-sol"]
+reasoning_effort = "xhigh"
+tokens_per_second = 50
+max_output_tokens = 128_000
+context_window = 1_000_000
+
+# Each table enables a model alias under a provider in providers.toml.
+# api_model and clock_model default to the alias. Set them when the API's
+# model ID or the shared profile name differs.
+[models.deepseek-official.deepseek-flash]
+
+[models.gpt-relay.gpt-6-luna]
+
+[models.gpt-relay."gpt-6.1-terra"]
+
+[models.gpt-relay."gpt-6.2-sol"]

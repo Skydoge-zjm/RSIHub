@@ -3,32 +3,44 @@ import sys
 
 import pytest
 
-from evolve.integrations.harbor._model_selection import select_model
+from evolve.integrations.harbor._model_selection import read_toml, select_model
 from scripts.examples.codex_baseline import run as campaign
 
 
 def test_experiment_selects_a_provider_for_the_same_model(tmp_path, monkeypatch, capsys):
-    providers = tmp_path / "model_providers.local.toml"
+    providers = tmp_path / "providers.toml"
     providers.write_text(
         """
 [providers.direct]
 base_url = "https://direct.example/v1/"
 api_key = "direct-test-secret"
-[providers.direct.models."gpt-6.1-terra"]
 
 [providers.relay]
-api_env_file = "relay.env"
-[providers.relay.models."gpt-6.1-terra"]
+base_url = "https://relay.example/v1"
+api_key = "relay-test-secret"
+""",
+        encoding="utf-8",
+    )
+    models = tmp_path / "model_info.toml"
+    models.write_text(
+        """
+[profiles."gpt-6.1-terra"]
+reasoning_effort = "high"
+tokens_per_second = 37
+max_output_tokens = 32768
+context_window = 131072
+
+[models.direct."gpt-6.1-terra"]
+
+[models.relay."gpt-6.1-terra"]
 api_model = "relay/terra"
 """,
         encoding="utf-8",
     )
-    (tmp_path / "relay.env").write_text(
-        "OPENAI_BASE_URL=https://relay.example/v1\nOPENAI_API_KEY=relay-test-secret\n", encoding="utf-8"
-    )
     model = "gpt-6.1-terra"
-    direct = select_model(providers, "direct", model)
-    relay = select_model(providers, "relay", model)
+    model_info = read_toml(models)
+    direct = select_model(providers, model_info, "direct", model)
+    relay = select_model(providers, model_info, "relay", model)
     assert (direct.base_url, direct.api_key, direct.api_model) == (
         "https://direct.example/v1",
         "direct-test-secret",
@@ -40,7 +52,6 @@ api_model = "relay/terra"
         "relay/terra",
     )
     assert direct.clock_model == relay.clock_model == model
-    assert direct.effort == relay.effort
 
     experiment = tmp_path / "codex-baseline.toml"
     monkeypatch.setattr(campaign, "TASK_ROOT", tmp_path)
@@ -56,7 +67,7 @@ api_model = "relay/terra"
 
     def write_experiment(provider, run_root=""):
         experiment.write_text(
-            f'providers_file="{providers.name}"\nprovider="{provider}"\nmodel="{model}"\n{run_root}',
+            f'provider="{provider}"\nmodel="{model}"\n{run_root}',
             encoding="utf-8",
         )
 
@@ -66,8 +77,13 @@ api_model = "relay/terra"
         run_root = tmp_path / "runtime" / f"codex-{campaign.MODE}-h0" / selection.provider / model
         manifest = (run_root / "manifest.json").read_text(encoding="utf-8")
         config = (run_root / "tb21.json").read_text(encoding="utf-8")
-        assert json.loads(manifest)["model_selection"] == selection.receipt()
-        assert json.loads(config)["agents"][0]["model_name"] == f"openai/{model}"
+        receipt = json.loads(manifest)
+        assert receipt["model_selection"] == selection.receipt()
+        assert receipt["tokens_per_second"] == 37
+        assert receipt["model_max_output_tokens"] == 32768
+        agent = json.loads(config)["agents"][0]
+        assert agent["model_name"] == f"openai/{model}"
+        assert agent["env"]["MODEL_CONTEXT_WINDOW"] == "131072"
         assert selection.api_key not in manifest + config + capsys.readouterr().out
 
     write_experiment("relay", f'run_root="runtime/codex-{campaign.MODE}-h0/direct/{model}"\n')
@@ -80,23 +96,25 @@ def test_unselected_provider_credentials_are_optional(tmp_path):
     providers.write_text(
         """
 [providers.missing]
-api_env_file = "missing.env"
-[providers.missing.models.luna]
-clock_model = "gpt-6-luna"
+base_url = "https://missing.example/v1"
+api_key = ""
 
 [providers.working]
 base_url = "https://working.example/v1"
 api_key = "test-secret"
-[providers.working.models.luna]
-api_model = "work/luna"
-clock_model = "gpt-6-luna"
 """,
         encoding="utf-8",
     )
-    selected = select_model(providers, "working", "luna")
+    info = {
+        "models": {
+            "missing": {"luna": {}},
+            "working": {"luna": {"api_model": "work/luna", "clock_model": "gpt-6-luna"}},
+        }
+    }
+    selected = select_model(providers, info, "working", "luna")
     assert selected.api_model == "work/luna"
     assert selected.clock_model == "gpt-6-luna"
-    with pytest.raises(FileNotFoundError, match="missing.env"):
-        select_model(providers, "missing", "luna")
+    with pytest.raises(ValueError, match=r"providers\.missing\.api_key"):
+        select_model(providers, info, "missing", "luna")
     with pytest.raises(ValueError, match="missing under provider"):
-        select_model(providers, "working", "terra")
+        select_model(providers, info, "working", "terra")

@@ -9,8 +9,6 @@ from dotenv import dotenv_values
 
 from evolve.runtime.config import model_endpoint_digest, normalize_model_endpoint
 
-from ._model_clock import RATES
-
 _ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
@@ -22,13 +20,6 @@ class ModelSelection:
     api_model: str
     base_url: str
     api_key: str = field(repr=False)
-
-    @property
-    def effort(self) -> str:
-        for model, effort in RATES:
-            if model == self.clock_model:
-                return effort
-        raise ValueError(f"Add a clock profile for {self.clock_model!r} in model_rates.toml.")
 
     def receipt(self) -> dict[str, str | None]:
         return {
@@ -59,38 +50,30 @@ def read_env_file(path: Path) -> dict[str, str | None]:
         return dotenv_values(stream=file, interpolate=False)
 
 
-def select_model(path: Path, provider: str, model: str) -> ModelSelection:
+def select_model(providers_file: Path, model_info: dict, provider: str, model: str) -> ModelSelection:
     for label, alias in (("provider", provider), ("model", model)):
         if not _ALIAS.fullmatch(alias):
             raise ValueError(f"{label} aliases must use letters, digits, periods, underscores or hyphens.")
 
-    providers = read_toml(path).get("providers")
+    providers = read_toml(providers_file).get("providers")
     provider_config = providers.get(provider) if isinstance(providers, dict) else None
     if not isinstance(provider_config, dict):
-        raise ValueError(f"Provider {provider!r} is missing from {path}.")
-    models = provider_config.get("models")
-    model_config = models.get(model) if isinstance(models, dict) else None
+        raise ValueError(f"Provider {provider!r} is missing from {providers_file}.")
+    models = model_info.get("models")
+    provider_models = models.get(provider) if isinstance(models, dict) else None
+    model_config = provider_models.get(model) if isinstance(provider_models, dict) else None
     if not isinstance(model_config, dict):
-        raise ValueError(f"Model {model!r} is missing under provider {provider!r} in {path}.")
+        raise ValueError(f"Model {model!r} is missing under provider {provider!r} in model_info.toml.")
 
-    label = f"providers.{provider}"
-    if set(provider_config) - {"base_url", "api_key", "api_env_file", "models"}:
-        raise ValueError(f"Unexpected field in {label}.")
+    provider_label, model_label = f"providers.{provider}", f"models.{provider}.{model}"
+    if set(provider_config) - {"base_url", "api_key"}:
+        raise ValueError(f"{provider_label} accepts only base_url and api_key.")
     if set(model_config) - {"api_model", "clock_model"}:
-        raise ValueError(f"Unexpected field in {label}.models.{model}.")
-    values: dict[str, str | None] = {}
-    if "api_env_file" in provider_config:
-        if "api_key" in provider_config:
-            raise ValueError(f"Choose one of {label}.api_key and {label}.api_env_file.")
-        env_file = required_text(provider_config["api_env_file"], f"{label}.api_env_file")
-        values = read_env_file(config_path(path.parent, env_file))
-    base_url = required_text(provider_config.get("base_url", values.get("OPENAI_BASE_URL")), f"{label}.base_url")
-    api_key = required_text(
-        provider_config.get("api_key", values.get("OPENAI_API_KEY") or values.get("MSWEA_API_KEY")),
-        f"{label}.api_key or the key in its api_env_file",
-    )
-    clock_model = required_text(model_config.get("clock_model", model), f"{label}.models.{model}.clock_model")
-    api_model = required_text(model_config.get("api_model", model), f"{label}.models.{model}.api_model")
+        raise ValueError(f"{model_label} accepts only api_model and clock_model.")
+    base_url = required_text(provider_config.get("base_url"), f"{provider_label}.base_url")
+    api_key = required_text(provider_config.get("api_key"), f"{provider_label}.api_key")
+    clock_model = required_text(model_config.get("clock_model", model), f"{model_label}.clock_model")
+    api_model = required_text(model_config.get("api_model", model), f"{model_label}.api_model")
     return ModelSelection(provider, model, clock_model, api_model, normalize_model_endpoint(base_url), api_key)
 
 

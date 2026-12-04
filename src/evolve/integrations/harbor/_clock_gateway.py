@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from aiohttp import ClientError, ClientResponse, ClientSession, web
 
-from ._model_clock import MAX_OUTPUT_TOKENS, ClockExpired, ClockMeteringError, ModelClock
+from ._model_clock import ClockExpired, ClockMeteringError, ModelClock
 
 _REQUESTS = count(1)
 
@@ -150,7 +150,7 @@ class ClockGateway:
         seq = next(_REQUESTS)
         started = time.monotonic()
         try:
-            cap = clock.begin(body, MAX_OUTPUT_TOKENS[clock.model])
+            cap = clock.begin(body, clock.profile.max_output_tokens)
             api_model = self.api_model or clock.model
             self.note(seq, "start", model=clock.model, api_model=api_model, effort=clock.effort, max_output_tokens=cap)
             body["model"] = api_model

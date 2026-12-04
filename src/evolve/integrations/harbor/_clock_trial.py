@@ -13,7 +13,7 @@ from harbor.trial.errors import AgentTimeoutError
 from harbor.trial.single_step import SingleStepTrial
 
 from ._clock_gateway import ClockGateway
-from ._model_clock import MODE, RATES, ClockExpired, ClockMeteringError, ModelClock
+from ._model_clock import MODE, MODEL_PROFILES, ClockExpired, ClockMeteringError, ModelClock
 
 
 class ToolEvents:
@@ -167,10 +167,12 @@ class ClockedSingleStepTrial(SingleStepTrial):
         if not self.agent_environment.is_path_mounted(self.agent_env_paths.agent_dir, self.paths.agent_dir):
             raise ClockMeteringError("live Codex event log is unavailable")
         model = (self.config.agent.model_name or "").rsplit("/", 1)[-1]
+        profile = MODEL_PROFILES.get(model)
         effort = self.config.agent.kwargs.get("reasoning_effort")
         if (
             not isinstance(effort, str)
-            or (model, effort) not in RATES
+            or profile is None
+            or effort != profile.reasoning_effort
             or self._relay is None
             or timeout_sec is None
             or kwargs.get("load")

@@ -1,8 +1,11 @@
-providers_file = "model_providers.local.toml"
 provider = "deepseek-official"
 model = "deepseek-flash"
 suite = "all"
 
-# Optional path relative to this file, or an absolute path with ~ expansion.
+# These files default to the experiment file's directory.
+# providers_file = "providers.toml"
+# model_info_file = "model_info.toml"
+
+# Paths can be relative to this file or absolute, with ~ expansion.
 # The default output path groups runs by provider and model.
 # run_root = "../runtime/my-baseline"

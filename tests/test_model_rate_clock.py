@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 
 import pytest
 from aiohttp import ClientSession, web
@@ -11,13 +12,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from evolve.integrations.harbor._clock_gateway import ClockGateway
 from evolve.integrations.harbor._clock_trial import supervise
 from evolve.integrations.harbor._model_clock import (
-    MAX_OUTPUT_TOKENS,
+    MODEL_PROFILES,
     RATE_SNAPSHOT_ENV,
-    RATES,
     ClockExpired,
     ClockMeteringError,
     ModelClock,
-    parse_rate_config,
+    ModelProfile,
+    parse_model_profiles,
 )
 from evolve.integrations.harbor._model_selection import ModelSelection
 from scripts.examples.codex_baseline import run as campaign
@@ -30,20 +31,22 @@ AUTH = {"Authorization": "Bearer trial-local"}
 @pytest.fixture(autouse=True)
 def example_clock_profile(monkeypatch):
     # These synthetic timings use a 40 tok/s fixture even if an experimenter edits the config.
-    monkeypatch.setitem(RATES, (MODEL, "high"), 40)
-    monkeypatch.setitem(MAX_OUTPUT_TOKENS, MODEL, 128_000)
+    monkeypatch.setitem(MODEL_PROFILES, MODEL, ModelProfile("high", 40, 128_000, 1_000_000))
 
 
 def test_worker_charges_the_launchers_rate_snapshot():
-    text = '["my.model"]\nreasoning_effort="high"\ntokens_per_second=12.5\nmax_output_tokens=100\n'
+    text = (
+        '[profiles."my.model"]\nreasoning_effort="high"\ntokens_per_second=12.5\n'
+        'max_output_tokens=100\ncontext_window=1000\n[models.mock."my.model"]\n'
+    )
     env = {**os.environ, RATE_SNAPSHOT_ENV: text}
     result = subprocess.check_output(
         [
             sys.executable,
             "-c",
-            "from evolve.integrations.harbor._model_clock import ModelClock, MAX_OUTPUT_TOKENS; "
+            "from evolve.integrations.harbor._model_clock import ModelClock; "
             "c=ModelClock(10, 'my.model', 'high', lambda: 0); "
-            "cap=c.begin({'model':'my.model','reasoning':{'effort':'high'}}, MAX_OUTPUT_TOKENS[c.model]); "
+            "cap=c.begin({'model':'my.model','reasoning':{'effort':'high'}}, c.profile.max_output_tokens); "
             "c.settle({'output_tokens':25},cap); print(cap, c.remaining)",
         ],
         env=env,
@@ -55,7 +58,12 @@ def test_worker_charges_the_launchers_rate_snapshot():
 @pytest.mark.parametrize("bad_rate", ["0", "-2", "nan", "inf", "true", '"40"'])
 def test_invalid_rates_rejected_while_loading(bad_rate):
     with pytest.raises(ValueError, match="tokens_per_second"):
-        parse_rate_config(f'[m]\nreasoning_effort="high"\ntokens_per_second={bad_rate}\nmax_output_tokens=100')
+        parse_model_profiles(
+            tomllib.loads(
+                f'[profiles.m]\nreasoning_effort="high"\ntokens_per_second={bad_rate}\n'
+                "max_output_tokens=100\ncontext_window=1000"
+            )
+        )
 
 
 def test_changed_rate_cannot_relabel_an_existing_run(tmp_path, monkeypatch):
@@ -65,12 +73,13 @@ def test_changed_rate_cannot_relabel_an_existing_run(tmp_path, monkeypatch):
         "reasoning_effort": "high",
         "tokens_per_second": 20,
         "model_max_output_tokens": 128_000,
+        "model_context_window": 1_000_000,
     }
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(manifest))
     with pytest.raises(SystemExit, match="new run directory"):
         selection = ModelSelection(None, MODEL, MODEL, MODEL, "https://model.example/v1", "fake-key")
-        campaign.write_configs(tmp_path, tmp_path, selection, {"network": {"proxy_url": ""}})
+        campaign.write_configs(tmp_path, tmp_path, selection, {"network": {"proxy_url": ""}}, MODEL_PROFILES)
     assert json.loads(path.read_text()) == manifest
 
 

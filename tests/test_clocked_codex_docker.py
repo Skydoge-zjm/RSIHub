@@ -113,7 +113,7 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                     f"FROM {image}\nCOPY test.sh /tests/test.sh\nRUN chmod +x /tests/test.sh\n"
                 )
             tasks.append({"path": str(d)})
-        cfg = campaign.make_config(suite, tmp_path, campaign.TEMPLATE_ASSETS, "", model, "high")
+        cfg = campaign.make_config(suite, tmp_path, campaign.TEMPLATE_ASSETS, "", model, "high", 1_000_000)
         cfg.update(tasks=tasks, job_name="clock-smoke")
         cfg["verifier"] = {}
         config = tmp_path / "job.json"
@@ -125,7 +125,10 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                 **os.environ,
                 "PYTHONPATH": str(campaign.SOURCE_DIR),
                 "RSIHUB_AGENT_CLOCK": campaign.MODE,
-                RATE_SNAPSHOT_ENV: f'["{model}"]\nreasoning_effort="high"\ntokens_per_second=40\nmax_output_tokens=128000',
+                RATE_SNAPSHOT_ENV: (
+                    f'[profiles."{model}"]\nreasoning_effort="high"\ntokens_per_second=40\n'
+                    "max_output_tokens=128000\ncontext_window=1000000\n"
+                ),
                 "RSIHUB_CLOCK_UPSTREAM": str(server.make_url("")),
                 "RSIHUB_CLOCK_CREDENTIAL": "synthetic",
                 "RSIHUB_CLOCK_API_MODEL": api_model,
