@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+import tomllib
 import uuid
 
 import pytest
@@ -14,11 +15,14 @@ from scripts.examples.codex_baseline import run as campaign
 
 
 @pytest.mark.slow
-def test_real_codex_reference_deadline(tmp_path):
+@pytest.mark.parametrize("suite", ["tb21", "deepswe11"])
+def test_real_codex_reference_deadline(tmp_path, suite):
     if not campaign.CODEX.is_dir() or not (campaign.TEMPLATE_ASSETS / "net-bridge").exists():
         pytest.skip("requires the xd610 Codex and static bridge installations")
 
     async def run():
+        deep = suite == "deepswe11"
+        marker_file = "/app/clock-marker.txt" if deep else "/tmp/clock-tool-ran"
         model = "gpt-6.1-terra"
         calls = {"slow": 0, "exhaust": 0}
 
@@ -40,7 +44,7 @@ def test_real_codex_reference_deadline(tmp_path):
                     "status": "completed",
                     "name": "exec_command",
                     "call_id": "call_" + rid,
-                    "arguments": json.dumps({"cmd": "touch /tmp/clock-tool-ran"}),
+                    "arguments": json.dumps({"cmd": f"echo clock-smoke > {marker_file}"}),
                 }
             else:
                 item = {
@@ -70,22 +74,42 @@ def test_real_codex_reference_deadline(tmp_path):
 
         tasks = []
         image = "alexgshaw/cobol-modernization:20251031"
+        if deep:
+            spec = campaign.TASK_ROOT / "datasets/deepswe-1.1/abs-module-cache-flags/task.toml"
+            image = tomllib.loads(spec.read_text())["environment"]["docker_image"]
         for kind in calls:
             d = tmp_path / f"clock-{kind}"
             (d / "environment").mkdir(parents=True)
             (d / "tests").mkdir()
             (d / "environment" / "Dockerfile").write_text(f"FROM {image}\n")
+            collect = (
+                (
+                    'environment_mode="separate"\nnetwork_mode="no-network"\n'
+                    '[[verifier.collect]]\ncommand="cd /app && mkdir -p /logs/artifacts && '
+                    'git -c safe.directory=/app show HEAD:clock-marker.txt > /logs/artifacts/marker || true"\n'
+                    "[verifier.environment]\ncpus=1\nmemory_mb=1024\n"
+                )
+                if deep
+                else ""
+            )
+            artifacts = 'artifacts=["/logs/artifacts"]\n' if deep else ""
             (d / "task.toml").write_text(
-                f'schema_version="1.1"\n[task]\nname="smoke/clock-{kind}"\n'
-                f'[agent]\ntimeout_sec=12\n[verifier]\ntimeout_sec=20\n[environment]\ndocker_image="{image}"\ncpus=1\nmemory_mb=1024\n'
+                'schema_version="1.1"\n' + artifacts + f'[task]\nname="smoke/clock-{kind}"\n'
+                f"[agent]\ntimeout_sec=12\n[verifier]\ntimeout_sec=20\n"
+                + collect
+                + f'[environment]\ndocker_image="{image}"\ncpus=1\nmemory_mb=1024\n'
             )
             (d / "instruction.md").write_text(f"CLOCK_{kind.upper()}_CASE: create /tmp/clock-tool-ran and finish.")
             (d / "tests" / "test.sh").write_text(
-                "#!/bin/sh\nif test -f /tmp/clock-tool-ran; then n=1; else n=0; fi\n"
+                f"#!/bin/sh\nif grep -qx clock-smoke {'/logs/artifacts/marker' if deep else marker_file}; then n=1; else n=0; fi\n"
                 'echo "$n" > /logs/verifier/reward.txt\n'
             )
+            if deep:
+                (d / "tests" / "Dockerfile").write_text(
+                    f"FROM {image}\nCOPY test.sh /tests/test.sh\nRUN chmod +x /tests/test.sh\n"
+                )
             tasks.append({"path": str(d)})
-        cfg = campaign.make_config("tb21", tmp_path, campaign.TEMPLATE_ASSETS, "", model, "high")
+        cfg = campaign.make_config(suite, tmp_path, campaign.TEMPLATE_ASSETS, "", model, "high")
         cfg.update(tasks=tasks, job_name="clock-smoke")
         cfg["verifier"] = {}
         config = tmp_path / "job.json"

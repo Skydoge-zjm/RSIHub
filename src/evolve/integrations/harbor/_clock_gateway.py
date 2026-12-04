@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from aiohttp import ClientError, ClientResponse, ClientSession, web
 
-from ._model_clock import ClockExpired, ClockMeteringError, ModelClock
+from ._model_clock import MAX_OUTPUT_TOKENS, ClockExpired, ClockMeteringError, ModelClock
 
 
 class ClockGateway:
@@ -91,10 +91,11 @@ class ClockGateway:
             raise web.HTTPGone(text="agent clock is closed")
         body = await req.json()
         cap = None
+        packet = {}
         response = None
         settled = False
         try:
-            cap = clock.begin(body, 393_216 if clock.model == "deepseek-flash" else 2**31 - 1)
+            cap = clock.begin(body, MAX_OUTPUT_TOKENS[clock.model])
             body["max_output_tokens"] = cap
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as spool:
                 if body.get("stream"):
@@ -129,7 +130,7 @@ class ClockGateway:
                     raise ClockMeteringError("usage recovered after upstream stream loss")
                 if packet["usage"]["output_tokens"] == cap and clock.remaining * clock.rate < 1:
                     clock.expire()
-                self.record(clock, packet.get("id"), cap)
+                self.record(clock, packet, cap)
                 spool.seek(0)
                 if response is None:
                     response = web.StreamResponse(headers={"Content-Type": content_type})
@@ -146,15 +147,26 @@ class ClockGateway:
                     return response
             if clock.error is None:
                 clock.fail(str(exc) if isinstance(exc, ClockMeteringError) else type(exc).__name__)
-            self.record(clock, None, cap)
+            self.record(clock, packet, cap)
             if response is not None and response.prepared:
                 response.force_close()
                 return response
             return web.json_response({"error": {"message": str(clock.error or "agent phase closed")}}, status=409)
 
-    def record(self, clock: ModelClock, response_id: str | None, cap: int | None) -> None:
+    def record(self, clock: ModelClock, packet: dict, cap: int | None) -> None:
         with self.journal.open("a", encoding="utf-8") as file:
-            file.write(json.dumps({"response_id": response_id, "cap": cap, **clock.snapshot()}) + "\n")
+            file.write(
+                json.dumps(
+                    {
+                        "response_id": packet.get("id"),
+                        "reported_model": packet.get("model"),
+                        "response_output_tokens": (packet.get("usage") or {}).get("output_tokens"),
+                        "cap": cap,
+                        **clock.snapshot(),
+                    }
+                )
+                + "\n"
+            )
 
     async def budget(self, request: web.Request) -> web.Response:
         return web.json_response(self.clock.snapshot() if self.clock else {"status": "starting"})

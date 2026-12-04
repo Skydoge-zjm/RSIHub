@@ -13,6 +13,12 @@ RATES = {
     ("gpt-6.1-terra", "high"): 40,
     ("gpt-6.2-sol", "xhigh"): 50,
 }
+MAX_OUTPUT_TOKENS = {
+    "deepseek-flash": 393_216,
+    "gpt-6-luna": 128_000,
+    "gpt-6.1-terra": 128_000,
+    "gpt-6.2-sol": 128_000,
+}
 
 
 class ClockMeteringError(RuntimeError):

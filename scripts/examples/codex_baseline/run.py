@@ -17,7 +17,7 @@ from pathlib import Path
 import yaml
 from harbor.models.job.config import JobConfig
 
-from evolve.integrations.harbor._model_clock import MODE, RATES
+from evolve.integrations.harbor._model_clock import MAX_OUTPUT_TOKENS, MODE, RATES
 
 TASK_ROOT = Path.home() / "agent_rsi/harness-tax-rsihub"
 TEMPLATE_ASSETS = TASK_ROOT / "runtime/codex-luna-full-baseline-20261203/assets"
@@ -234,7 +234,7 @@ def write_configs(run_root: Path, assets: Path, model: str, effort: str) -> dict
         "tokens_per_second": RATES[model, effort],
         "model": model,
         "model_context_window": 1_000_000,
-        "model_max_output_tokens": 393_216 if model == "deepseek-flash" else None,
+        "model_max_output_tokens": MAX_OUTPUT_TOKENS[model],
         "reasoning_effort": effort,
         "target": "Codex CLI 0.173.0",
         "repetitions_per_task": 1,
