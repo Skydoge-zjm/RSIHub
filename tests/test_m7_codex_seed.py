@@ -492,7 +492,8 @@ def test_codex_deadline_counts_setup_before_model_call(tmp_path, monkeypatch):
     monkeypatch.setattr(module.time, "time", lambda: 1030)
     command = asyncio.run(agent.exec_as_agent(object(), "codex exec -- task"))
     assert "EVOLVE_AGENT_DEADLINE_UNIX=1100.000000" in command
-    assert "1130" not in command
+    # The independent random process-group marker can contain these four digits.
+    assert "EVOLVE_AGENT_DEADLINE_UNIX=1130" not in command
     assert asyncio.run(agent.exec_as_agent(object(), "setup")) == "setup"
     (tmp_path / "config.json").unlink()
     assert "time limit: unavailable" in agent.render_instruction("Another task")
