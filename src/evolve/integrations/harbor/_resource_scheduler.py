@@ -73,7 +73,9 @@ class WeightedTrialQueue(TrialQueue):
         return Claim(max(p.cpu for p in phases), max(p.memory_mb for p in phases))
 
     def admission(self, trial: TrialConfig) -> Admission:
-        task_name, _ = self._task(trial)
+        task_name, task = self._task(trial)
+        if os.environ.get("RSIHUB_AGENT_CLOCK") and task.steps:
+            raise ValueError("model-rate timing supports single-step Harbor tasks")
         return self.resources.admission(
             trial.trial_name,
             task_name,
@@ -196,7 +198,16 @@ def main() -> None:
     # The pinned CLI's Job constructs its queue through this single module binding.
     try:
         with patch.object(job, "TrialQueue", WeightedTrialQueue):
-            app(prog_name="harbor")
+            if mode := os.environ.get("RSIHUB_AGENT_CLOCK"):
+                from ._clock_trial import ClockedSingleStepTrial
+                from ._model_clock import MODE
+
+                if mode != MODE:
+                    raise ValueError(f"unknown agent clock: {mode}")
+                with patch("harbor.trial.single_step.SingleStepTrial", ClockedSingleStepTrial):
+                    app(prog_name="harbor")
+            else:
+                app(prog_name="harbor")
     finally:
         _LOG.removeHandler(handler)
         handler.close()

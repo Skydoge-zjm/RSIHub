@@ -247,6 +247,31 @@ because they do not contain task-content identities. Start a new experiment to
 upgrade that boundary; do not silently compare new scores with a legacy task
 set.
 
+## Main-agent reference time
+
+The Codex baseline runner at `scripts/examples/codex_baseline/run.py` enables
+`model-rate-v1`. Use the Harbor 0.27 Python environment, a new `--run-root`,
+and the selected `--model`. It uses the xd610 dataset and Codex installation.
+`--assets` selects the directory containing the static network bridge and model catalog.
+
+Each main agent gets the task's Harbor limit in reference seconds. The
+trial's private Responses gateway charges total output tokens (reasoning included)
+at the frozen rates of 200 for DeepSeek Flash 1017 high, 120 for GPT-6 Luna high,
+40 for GPT-6.1 Terra high and 50 for GPT-6.2 Sol xhigh. Each request reserves
+whole remaining tokens and respects the client's smaller cap. Actionable output
+is released after usage settlement. A capped response which uses the last whole
+token and leaves less than one token of time is treated as exhausted.
+Non-model agent time uses a monotonic clock. Overlapping active Codex tool
+invocations count their union. Detached OS services after a tool returns are
+outside the foreground tool interval. Collaboration events are flagged.
+Overlapping model generations yield an uncertified trial.
+
+Each trial's `agent-clock.json` and agent result metadata contain actual wall
+time, pure model wait, non-model and reference time, token usage, remaining
+budget and the stop reason. The per-trial `model-clock.jsonl` records settlements.
+A transport or metering failure has no valid reward. Budget exhaustion uses
+Harbor's usual agent timeout and verifier policy.
+
 ## Versioning
 
 The repository source is the single framework source of truth. Vendoring it

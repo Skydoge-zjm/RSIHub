@@ -89,6 +89,8 @@ class HarborAgent(Codex):
     def render_instruction(self, instruction: str) -> str:
         self._deadline_unix = None
         rendered = super().render_instruction(instruction)
+        if self._get_env("RSIHUB_AGENT_CLOCK") == "model-rate-v1":
+            return rendered + "\n\nRead the remaining agent execution budget (seconds) from $OPENAI_BASE_URL/budget."
         budget = read_agent_time_budget(self._budget_logs_dir)
         if budget["status"] != "available":
             return rendered + "\n\nAgent execution time limit: unavailable; do not assume an unlimited budget."

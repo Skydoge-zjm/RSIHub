@@ -17,6 +17,9 @@ decision (and usually a demolition pass) instead of silent sprawl.
 ## Mechanism modules (`src/evolve/`)
 
 | File | Budget (lines) | Responsibility (one line — keep it true) |
+| `integrations/harbor/_model_clock.py` | 165 | measure generated tokens and non-inference time against a frozen main-agent rate |
+| `integrations/harbor/_clock_gateway.py` | 230 | reserve and settle a trial's Responses usage before releasing output to the agent |
+| `integrations/harbor/_clock_trial.py` | 240 | enforce reference-time deadlines inside pinned Harbor's agent phase and publish receipts |
 | --- | --- | --- |
 | `__init__.py` | 10 | package marker, version |
 | `__main__.py` | 10 | `python -m evolve` entry |
@@ -140,7 +143,7 @@ each workspace, immutable there because it sits outside the mutable surface
 | `frozen/interfaces.py` | 375 | operator ABCs, registry, result schemas, and strict operator payload validation |
 | `frozen/sdk.py` | 350 | Python operator entrypoint and file-contract IO; no library algorithm policy |
 
-Total `src/evolve/` budget: **27765 lines**. The budget admits the read-only experiment viewer,
+Total `src/evolve/` budget: **28400 lines**. The budget admits the reference-clock runtime, the read-only experiment viewer,
 the explicit content-backed
 evaluation-contract boundaries, the opt-in in-place Harbor runtime, and the redacted trace-analysis
 boundary between rollout and feedback assembly; if the mechanism wants to

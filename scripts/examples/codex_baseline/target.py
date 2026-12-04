@@ -1,0 +1,136 @@
+"""Harbor Codex target used by the full-suite baseline campaign."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+from harbor.environments.base import BaseEnvironment
+
+from evolve.integrations.harbor.codex_candidate import ResponsesCodexAgent
+
+BRIDGE_START = """set -eu
+if [ -f /tmp/rsi-inference-bridge.pid ]; then
+  kill "$(cat /tmp/rsi-inference-bridge.pid)" 2>/dev/null || true
+fi
+/opt/rsi-trial/net-bridge serve 18457 /opt/rsi-inference/relay.sock \
+  </dev/null >/tmp/rsi-inference-bridge.log 2>&1 &
+echo "$!" >/tmp/rsi-inference-bridge.pid
+if /opt/rsi-trial/net-bridge check 18457 /opt/rsi-inference/relay.sock 10; then
+  exit 0
+fi
+cat /tmp/rsi-inference-bridge.log 2>/dev/null >&2 || true
+exit 1
+"""
+
+APT_MIRROR_SETUP = """set -eu
+. /etc/os-release
+case "${ID:-}" in
+  ubuntu)
+    suite="${VERSION_CODENAME:?missing Ubuntu codename}"
+    mkdir -p /etc/apt/rsi-backup
+    [ ! -f /etc/apt/sources.list ] || cp -a /etc/apt/sources.list /etc/apt/rsi-backup/sources.list
+    for file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+      [ ! -e "$file" ] || cp -a "$file" /etc/apt/rsi-backup/
+    done
+    rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+    cat > /etc/apt/sources.list <<EOF
+deb http://mirrors.aliyun.com/ubuntu $suite main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu $suite-updates main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu $suite-backports main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu $suite-security main restricted universe multiverse
+EOF
+    ;;
+  debian)
+    suite="${VERSION_CODENAME:?missing Debian codename}"
+    components="main contrib non-free"
+    [ "${VERSION_ID%%.*}" -lt 12 ] 2>/dev/null || components="$components non-free-firmware"
+    mkdir -p /etc/apt/rsi-backup
+    [ ! -f /etc/apt/sources.list ] || cp -a /etc/apt/sources.list /etc/apt/rsi-backup/sources.list
+    for file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+      [ ! -e "$file" ] || cp -a "$file" /etc/apt/rsi-backup/
+    done
+    rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+    cat > /etc/apt/sources.list <<EOF
+deb http://mirrors.aliyun.com/debian $suite $components
+deb http://mirrors.aliyun.com/debian $suite-updates $components
+deb http://mirrors.aliyun.com/debian-security $suite-security $components
+EOF
+    ;;
+  *)
+    echo "APT mirror skipped for unsupported distribution: ${ID:-unknown}" >&2
+    ;;
+esac
+cat > /etc/apt/apt.conf.d/99-rsi-mirror <<'EOF'
+Acquire::Retries "3";
+Acquire::http::Timeout "20";
+Acquire::https::Timeout "20";
+EOF
+"""
+
+DEEP_FINALIZE = """set -eu
+cd /app
+git -c safe.directory=/app add -A
+if git -c safe.directory=/app diff --cached --quiet; then
+  echo agent-head
+else
+  git -c safe.directory=/app \
+    -c user.name=benchmark \
+    -c user.email=benchmark@localhost \
+    -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null \
+    commit -qm 'Submit working tree'
+  echo adapter-finalized
+fi
+git -c safe.directory=/app rev-parse HEAD
+"""
+
+
+class CodexTarget(ResponsesCodexAgent):
+    def build_cli_flags(self) -> str:
+        values = []
+        if context_window := self._get_env("MODEL_CONTEXT_WINDOW"):
+            values.append(f"-c model_context_window={context_window}")
+        if model_catalog := self._get_env("MODEL_CATALOG_JSON"):
+            values.append(f"-c model_catalog_json={model_catalog}")
+        return " ".join([super().build_cli_flags(), *values]).strip()
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        mirror = await environment.exec(command=APT_MIRROR_SETUP, timeout_sec=30, user="root")
+        if mirror.return_code:
+            detail = ((mirror.stderr or "") + (mirror.stdout or "")).strip()[-800:]
+            raise RuntimeError(f"APT mirror setup failed: {detail or 'no diagnostics'}")
+        result = await environment.exec(command=BRIDGE_START, timeout_sec=20, user="root")
+        if result.return_code:
+            detail = ((result.stderr or "") + (result.stdout or "")).strip()[-800:]
+            raise RuntimeError(f"inference relay unavailable: {detail or 'no diagnostics'}")
+        await super().setup(environment)
+
+    async def exec_as_agent(self, environment, command, env=None, cwd=None, timeout_sec=None):
+        if "codex exec " not in command or "--skip-git-repo-check " not in command:
+            return await super().exec_as_agent(environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec)
+        # Stopping docker compose exec alone can leave in-container tool processes alive.
+        marker = f"RSI_CLOCK_EXEC_GROUP={uuid.uuid4().hex}"
+        try:
+            return await super().exec_as_agent(
+                environment, command=f"export {marker}; {command}", env=env, cwd=cwd, timeout_sec=timeout_sec
+            )
+        except asyncio.CancelledError:
+            cleanup = (
+                "for f in /proc/[0-9]*/environ; do "
+                f"if tr '\\000' '\\n' 2>/dev/null < \"$f\" | grep -Fxq {marker}; then "
+                'p=${f#/proc/}; kill -KILL "${p%/environ}" 2>/dev/null || :; fi; done'
+            )
+            await environment.exec(command=cleanup, timeout_sec=10, user="root")
+            raise
+
+    async def finish_clocked_submission(self, environment):
+        if self._get_env("RSI_SUITE") == "deep":
+            result = await environment.exec(command=DEEP_FINALIZE, timeout_sec=45)
+            (self.logs_dir / "submission.txt").write_text((result.stdout or "").strip() + "\n")
+            if result.return_code:
+                raise RuntimeError("DeepSWE submission finalization failed")
+
+    async def install(self, environment: BaseEnvironment) -> None:
+        await super().install(environment)
+        await self.exec_as_agent(environment, command="set -eu; codex-code-mode-host --help > /dev/null")

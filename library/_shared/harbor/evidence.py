@@ -575,6 +575,12 @@ def collect_cases(
         evidence["execution"]["time_budget"] = execution_time_budget(
             native.get("config") or {}, task_file, _duration_seconds(native.get("agent_execution")), exception_type
         )
+        clock = ((native.get("agent_result") or {}).get("metadata") or {}).get("agent_clock")
+        if isinstance(clock, dict) and clock.get("mode") == "model-rate-v1":
+            budget = dict(clock)
+            if budget.get("status") == "available" and budget.get("limit_s"):
+                budget["fraction_used"] = round(budget["elapsed_s"] / budget["limit_s"], 6)
+            evidence["execution"]["time_budget"] = budget
         cases.append(
             {
                 "trial_name": str(payload.get("trial_name")),
