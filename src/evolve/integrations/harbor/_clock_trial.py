@@ -139,6 +139,7 @@ class ClockedSingleStepTrial(SingleStepTrial):
                     os.getenv("RSIHUB_CLOCK_PROXY"),
                     self.paths.trial_dir / "model-clock.jsonl",
                     Path(journal) if (journal := os.getenv("RSIHUB_CLOCK_JOURNAL")) else None,
+                    api_model=os.getenv("RSIHUB_CLOCK_API_MODEL"),
                 )
                 runner = web.AppRunner(self._relay.app(), access_log=None, shutdown_timeout=1)
                 await runner.setup()

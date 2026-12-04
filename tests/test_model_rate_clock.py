@@ -19,6 +19,7 @@ from evolve.integrations.harbor._model_clock import (
     ModelClock,
     parse_rate_config,
 )
+from evolve.integrations.harbor._model_selection import ModelSelection
 from scripts.examples.codex_baseline import run as campaign
 
 MODEL = "gpt-6.1-terra"
@@ -58,7 +59,6 @@ def test_invalid_rates_rejected_while_loading(bad_rate):
 
 
 def test_changed_rate_cannot_relabel_an_existing_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(campaign, "read_plan", lambda: ({"network": {"proxy_url": ""}}, {}))
     manifest = {
         "agent_clock": campaign.MODE,
         "model": MODEL,
@@ -69,7 +69,8 @@ def test_changed_rate_cannot_relabel_an_existing_run(tmp_path, monkeypatch):
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(manifest))
     with pytest.raises(SystemExit, match="new run directory"):
-        campaign.write_configs(tmp_path, tmp_path, MODEL, "high")
+        selection = ModelSelection(None, MODEL, MODEL, MODEL, "https://model.example/v1", "fake-key")
+        campaign.write_configs(tmp_path, tmp_path, selection, {"network": {"proxy_url": ""}})
     assert json.loads(path.read_text()) == manifest
 
 

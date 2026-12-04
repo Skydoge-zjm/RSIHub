@@ -25,10 +25,13 @@ def test_real_codex_reference_deadline(tmp_path, suite):
         deep = suite == "deepswe11"
         marker_file = "/app/clock-marker.txt" if deep else "/tmp/clock-tool-ran"
         model = "gpt-6.1-terra"
+        api_model = "relay/gpt-6.1-terra"
         calls = {"slow": 0, "exhaust": 0}
 
         async def respond(request):
             body = await request.json()
+            assert body["model"] == api_model
+            assert request.headers["Authorization"] == "Bearer synthetic"
             kind = "exhaust" if "CLOCK_EXHAUST_CASE" in json.dumps(body["input"]) else "slow"
             calls[kind] += 1
             sequence = calls[kind]
@@ -55,7 +58,7 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                     "role": "assistant",
                     "content": [{"type": "output_text", "text": "Done.", "annotations": []}],
                 }
-            base = {"id": rid, "object": "response", "model": model, "created_at": 0}
+            base = {"id": rid, "object": "response", "model": api_model, "created_at": 0}
             events = [
                 {"type": "response.created", "response": {**base, "status": "in_progress", "output": []}},
                 {"type": "response.output_item.done", "output_index": 0, "item": item},
@@ -125,6 +128,7 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                 RATE_SNAPSHOT_ENV: f'["{model}"]\nreasoning_effort="high"\ntokens_per_second=40\nmax_output_tokens=128000',
                 "RSIHUB_CLOCK_UPSTREAM": str(server.make_url("")),
                 "RSIHUB_CLOCK_CREDENTIAL": "synthetic",
+                "RSIHUB_CLOCK_API_MODEL": api_model,
                 "RSIHUB_CLOCK_PROXY": "",
                 "HARBOR_RESOURCE_CPU_SLOTS": "4",
                 "HARBOR_RESOURCE_MEMORY_MB": "4096",

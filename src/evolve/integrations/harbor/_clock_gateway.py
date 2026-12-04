@@ -26,6 +26,8 @@ class ClockGateway:
         proxy: str | None,
         journal: Path,
         suite_journal: Path | None = None,
+        *,
+        api_model: str | None = None,
     ):
         self.client = client
         self.endpoint = upstream.rstrip("/") + "/responses"
@@ -33,6 +35,7 @@ class ClockGateway:
         self.proxy = proxy
         self.journal = journal
         self.suite_journal = suite_journal
+        self.api_model = api_model
         self.clock: ModelClock | None = None
 
     def note(self, seq: int, event: str, **fields):
@@ -148,7 +151,9 @@ class ClockGateway:
         started = time.monotonic()
         try:
             cap = clock.begin(body, MAX_OUTPUT_TOKENS[clock.model])
-            self.note(seq, "start", model=clock.model, effort=clock.effort, max_output_tokens=cap)
+            api_model = self.api_model or clock.model
+            self.note(seq, "start", model=clock.model, api_model=api_model, effort=clock.effort, max_output_tokens=cap)
+            body["model"] = api_model
             body["max_output_tokens"] = cap
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as spool:
                 if body.get("stream"):

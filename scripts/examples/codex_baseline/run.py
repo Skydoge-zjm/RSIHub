@@ -18,6 +18,14 @@ import yaml
 from harbor.models.job.config import JobConfig
 
 from evolve.integrations.harbor._model_clock import MAX_OUTPUT_TOKENS, MODE, RATE_CONFIG_TEXT, RATE_SNAPSHOT_ENV, RATES
+from evolve.integrations.harbor._model_selection import (
+    ModelSelection,
+    config_path,
+    legacy_model,
+    read_toml,
+    required_text,
+    select_model,
+)
 
 TASK_ROOT = Path.home() / "agent_rsi/harness-tax-rsihub"
 TEMPLATE_ASSETS = TASK_ROOT / "runtime/codex-luna-full-baseline-20261203/assets"
@@ -33,17 +41,8 @@ SUITES = {
 }
 
 
-def read_plan() -> tuple[dict, dict]:
-    plan = yaml.safe_load((TASK_ROOT / "configs/experiment.yaml").read_text(encoding="utf-8"))
-    values = {}
-    for line in Path(plan["api_env_file"]).read_text(encoding="utf-8-sig").splitlines():
-        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip().strip('"').strip("'")
-    credential = values.get("OPENAI_API_KEY") or values.get("MSWEA_API_KEY")
-    if not values.get("OPENAI_BASE_URL") or not credential:
-        raise SystemExit("model endpoint configuration is incomplete")
-    return plan, values
+def read_plan() -> dict:
+    return yaml.safe_load((TASK_ROOT / "configs/experiment.yaml").read_text(encoding="utf-8"))
 
 
 def task_dirs(dataset: str) -> list[Path]:
@@ -206,8 +205,9 @@ test "$status" -eq 2
     return {"tested": len(images), "passed": len(images) - len(failures), "failed": failures}
 
 
-def write_configs(run_root: Path, assets: Path, model: str, effort: str) -> dict[str, dict]:
-    plan, _ = read_plan()
+def write_configs(run_root: Path, assets: Path, selection: ModelSelection, plan: dict) -> None:
+    model, effort = selection.clock_model, selection.effort
+    selected = selection.receipt() if selection.provider is not None else None
     package_proxy = plan["network"]["proxy_url"]
     run_root.mkdir(parents=True, exist_ok=True)
     manifest_path = run_root / "manifest.json"
@@ -215,6 +215,8 @@ def write_configs(run_root: Path, assets: Path, model: str, effort: str) -> dict
         previous = json.loads(manifest_path.read_text())
         if (previous.get("agent_clock"), previous.get("model")) != (MODE, model):
             raise SystemExit("Use a new run directory for a different model or timing protocol.")
+        if previous.get("model_selection") != selected:
+            raise SystemExit("The provider or API model differs from the recorded run. Use a new run directory.")
         if (
             previous.get("reasoning_effort"),
             previous.get("tokens_per_second"),
@@ -252,8 +254,9 @@ def write_configs(run_root: Path, assets: Path, model: str, effort: str) -> dict
         "images": image_report,
         "bridge": bridge_report,
     }
-    (run_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return configs
+    if selected is not None:
+        manifest["model_selection"] = selected
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def ensure_package_relay(plan: dict) -> None:
@@ -277,19 +280,17 @@ def ensure_package_relay(plan: dict) -> None:
     )
 
 
-async def run_one(key: str, run_root: Path) -> int:
-    plan, values = read_plan()
+async def run_one(key: str, run_root: Path, plan: dict, selection: ModelSelection) -> int:
     rel = plan["network"]["proxy_relay"]
-    upstream = values["OPENAI_BASE_URL"]
-    credential = values.get("OPENAI_API_KEY") or values["MSWEA_API_KEY"]
     proxy = f"http://{rel['upstream_host']}:{rel['upstream_port']}"
     env = {
         **os.environ,
         "PYTHONPATH": str(SOURCE_DIR),
         "RSIHUB_AGENT_CLOCK": MODE,
         RATE_SNAPSHOT_ENV: RATE_CONFIG_TEXT,
-        "RSIHUB_CLOCK_UPSTREAM": upstream,
-        "RSIHUB_CLOCK_CREDENTIAL": credential,
+        "RSIHUB_CLOCK_UPSTREAM": selection.base_url,
+        "RSIHUB_CLOCK_CREDENTIAL": selection.api_key,
+        "RSIHUB_CLOCK_API_MODEL": selection.api_model,
         "RSIHUB_CLOCK_PROXY": proxy,
         "RSIHUB_CLOCK_JOURNAL": str(run_root / f"{key}.model.jsonl"),
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -321,7 +322,8 @@ async def run_one(key: str, run_root: Path) -> int:
             env=env,
             cwd=SOURCE_DIR,
         )
-        print(f"[{key}] started pid={process.pid} concurrency=8 clock={MODE}", flush=True)
+        selected_model = f"{selection.provider}/{selection.model}" if selection.provider else selection.model
+        print(f"[{key}] started pid={process.pid} concurrency=8 clock={MODE} model={selected_model}", flush=True)
         waiting = asyncio.create_task(process.wait())
         try:
             while not waiting.done():
@@ -341,13 +343,12 @@ async def run_one(key: str, run_root: Path) -> int:
                 await process.wait()
 
 
-async def run(configs: dict[str, dict], run_root: Path, suites: list[str]) -> int:
-    plan, _ = read_plan()
+async def run(run_root: Path, suites: list[str], plan: dict, selection: ModelSelection) -> int:
     ensure_package_relay(plan)
     codes = []
     for key in suites:
         started = time.time()
-        code = await run_one(key, run_root)
+        code = await run_one(key, run_root, plan, selection)
         print(f"[{key}] finished exit={code} elapsed={time.time() - started:.1f}s", flush=True)
         codes.append(code)
     return 0 if all(code == 0 for code in codes) else 1
@@ -355,20 +356,48 @@ async def run(configs: dict[str, dict], run_root: Path, suites: list[str]) -> in
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run-root", type=Path, required=True)
+    parser.add_argument("--experiment", type=Path, help="TOML with providers_file, provider and model")
+    parser.add_argument("--run-root", type=Path)
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--suite", choices=["all", "tb21", "deepswe11"], default="all")
-    parser.add_argument("--assets", type=Path, default=TEMPLATE_ASSETS)
-    parser.add_argument("--model", choices=[model for model, _ in RATES], default="deepseek-flash")
+    parser.add_argument("--suite", choices=["all", *SUITES])
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--model", help="Override the selected model or use a clock model with the legacy endpoint")
     args = parser.parse_args()
-    effort = next(level for model, level in RATES if model == args.model)
-    run_root = args.run_root.expanduser().resolve()
-    configs = write_configs(run_root, args.assets.expanduser().resolve(), args.model, effort)
+    try:
+        plan = read_plan()
+        experiment_path = args.experiment.expanduser().resolve() if args.experiment else None
+        experiment = read_toml(experiment_path) if experiment_path else {}
+        if set(experiment) - {"provider", "model", "providers_file", "suite", "run_root"}:
+            parser.error("experiment fields are provider, model, providers_file, suite and run_root")
+        if experiment_path is not None:
+            provider = required_text(experiment.get("provider"), "provider")
+            model = args.model or required_text(experiment.get("model"), "model")
+            providers_file = required_text(experiment.get("providers_file"), "providers_file")
+            selection = select_model(config_path(experiment_path.parent, providers_file), provider, model)
+        else:
+            env_file = required_text(plan.get("api_env_file"), "api_env_file in configs/experiment.yaml")
+            selection = legacy_model(Path(env_file).expanduser(), args.model or "deepseek-flash")
+        run_root = args.run_root
+        if run_root is None and experiment_path is not None:
+            if "run_root" in experiment:
+                run_root = config_path(experiment_path.parent, required_text(experiment["run_root"], "run_root"))
+            else:
+                run_root = TASK_ROOT / "runtime" / f"codex-{MODE}-h0" / provider / model
+        if run_root is None:
+            parser.error("--run-root is required without an experiment file")
+        run_root = run_root.expanduser().resolve()
+        suite = args.suite or experiment.get("suite", "all")
+        if suite not in ("all", *SUITES):
+            parser.error("suite must be all, tb21 or deepswe11")
+        assets = (args.assets or TEMPLATE_ASSETS).expanduser().resolve()
+        write_configs(run_root, assets, selection, plan)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     print(json.dumps(json.loads((run_root / "manifest.json").read_text()), indent=2))
     if args.check:
         return 0
-    suites = list(SUITES) if args.suite == "all" else [args.suite]
-    return asyncio.run(run(configs, run_root, suites))
+    suites = list(SUITES) if suite == "all" else [suite]
+    return asyncio.run(run(run_root, suites, plan, selection))
 
 
 if __name__ == "__main__":

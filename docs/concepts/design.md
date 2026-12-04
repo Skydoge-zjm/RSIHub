@@ -250,9 +250,22 @@ set.
 ## Main-agent reference time
 
 The Codex baseline runner at `scripts/examples/codex_baseline/run.py` enables
-`model-rate-v1`. Use the Harbor 0.27 Python environment, a new `--run-root`,
-and the selected `--model`. It uses the xd610 dataset and Codex installation.
-`--assets` selects the directory containing the static network bridge and model catalog.
+`model-rate-v1` on the xd610 dataset and Codex installation. Pass
+`--experiment` with a TOML file that selects `provider` and `model` from
+`providers_file`. See the `*.example.toml` files alongside the runner. A
+provider supplies a Responses API `base_url` and `api_key`, either inline in the
+private TOML or through `api_env_file` with `OPENAI_BASE_URL` and
+`OPENAI_API_KEY`. The experiment and provider files resolve relative references
+from their own directories.
+
+Model aliases are scoped to a provider. `api_model` optionally overrides the
+identifier sent upstream. `clock_model` optionally points to a clock profile
+whose name differs from the local alias. The gateway uses the selected
+provider's credentials, and `manifest.json` records the selection and an
+endpoint fingerprint. The default run directory groups results by provider
+and model. Changing a recorded provider or endpoint requires a new run
+directory. The `--model` and `--run-root` invocation remains available for
+the single endpoint in the legacy `configs/experiment.yaml`.
 
 Each main agent gets the task's Harbor limit in reference seconds. The
 trial's private Responses gateway charges total output tokens (reasoning included)
