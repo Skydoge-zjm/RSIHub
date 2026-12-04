@@ -1,0 +1,23 @@
+# Main-agent reference speeds in generated tokens per second, including reasoning.
+# Section names match API model IDs. Limits are per Responses request.
+
+# DeepSeek V4.1 Flash 1017
+["deepseek-flash"]
+reasoning_effort = "high"
+tokens_per_second = 200
+max_output_tokens = 393_216
+
+["gpt-6-luna"]
+reasoning_effort = "high"
+tokens_per_second = 120
+max_output_tokens = 128_000
+
+["gpt-6.1-terra"]
+reasoning_effort = "high"
+tokens_per_second = 40
+max_output_tokens = 128_000
+
+["gpt-6.2-sol"]
+reasoning_effort = "xhigh"
+tokens_per_second = 50
+max_output_tokens = 128_000

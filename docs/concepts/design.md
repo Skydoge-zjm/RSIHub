@@ -256,8 +256,12 @@ and the selected `--model`. It uses the xd610 dataset and Codex installation.
 
 Each main agent gets the task's Harbor limit in reference seconds. The
 trial's private Responses gateway charges total output tokens (reasoning included)
-at the frozen rates of 200 for DeepSeek Flash 1017 high, 120 for GPT-6 Luna high,
-40 for GPT-6.1 Terra high and 50 for GPT-6.2 Sol xhigh. Each request reserves
+using the model's `tokens_per_second` in
+`src/evolve/integrations/harbor/model_rates.toml`. Each TOML section selects
+the API model ID, reasoning effort and per-request output limit. The launcher
+passes the same startup snapshot to both suites and records the rates in
+`manifest.json`. Use a new run directory when changing the selected model's
+profile. Each request reserves
 whole remaining tokens and respects the client's smaller cap. Actionable output
 is released after usage settlement. A capped response which uses the last whole
 token and leaves less than one token of time is treated as exhausted.

@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 from aiohttp import ClientSession, web
@@ -7,11 +10,67 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from evolve.integrations.harbor._clock_gateway import ClockGateway
 from evolve.integrations.harbor._clock_trial import supervise
-from evolve.integrations.harbor._model_clock import RATES, ClockExpired, ClockMeteringError, ModelClock
+from evolve.integrations.harbor._model_clock import (
+    MAX_OUTPUT_TOKENS,
+    RATE_SNAPSHOT_ENV,
+    RATES,
+    ClockExpired,
+    ClockMeteringError,
+    ModelClock,
+    parse_rate_config,
+)
+from scripts.examples.codex_baseline import run as campaign
 
 MODEL = "gpt-6.1-terra"
 BODY = {"model": MODEL, "reasoning": {"effort": "high"}}
 AUTH = {"Authorization": "Bearer trial-local"}
+
+
+@pytest.fixture(autouse=True)
+def example_clock_profile(monkeypatch):
+    # These synthetic timings use a 40 tok/s fixture even if an experimenter edits the config.
+    monkeypatch.setitem(RATES, (MODEL, "high"), 40)
+    monkeypatch.setitem(MAX_OUTPUT_TOKENS, MODEL, 128_000)
+
+
+def test_worker_charges_the_launchers_rate_snapshot():
+    text = '["my.model"]\nreasoning_effort="high"\ntokens_per_second=12.5\nmax_output_tokens=100\n'
+    env = {**os.environ, RATE_SNAPSHOT_ENV: text}
+    result = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            "from evolve.integrations.harbor._model_clock import ModelClock, MAX_OUTPUT_TOKENS; "
+            "c=ModelClock(10, 'my.model', 'high', lambda: 0); "
+            "cap=c.begin({'model':'my.model','reasoning':{'effort':'high'}}, MAX_OUTPUT_TOKENS[c.model]); "
+            "c.settle({'output_tokens':25},cap); print(cap, c.remaining)",
+        ],
+        env=env,
+        text=True,
+    )
+    assert result.strip() == "100 8.0"
+
+
+@pytest.mark.parametrize("bad_rate", ["0", "-2", "nan", "inf", "true", '"40"'])
+def test_invalid_rates_rejected_while_loading(bad_rate):
+    with pytest.raises(ValueError, match="tokens_per_second"):
+        parse_rate_config(f'[m]\nreasoning_effort="high"\ntokens_per_second={bad_rate}\nmax_output_tokens=100')
+
+
+def test_changed_rate_cannot_relabel_an_existing_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(campaign, "read_plan", lambda: ({"network": {"proxy_url": ""}}, {}))
+    manifest = {
+        "agent_clock": campaign.MODE,
+        "model": MODEL,
+        "reasoning_effort": "high",
+        "tokens_per_second": 20,
+        "model_max_output_tokens": 128_000,
+    }
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="new run directory"):
+        campaign.write_configs(tmp_path, tmp_path, MODEL, "high")
+    assert json.loads(path.read_text()) == manifest
 
 
 @pytest.mark.parametrize("server_rate", [10, 80])
@@ -46,12 +105,6 @@ def test_parallel_tools_charge_the_union_even_during_a_model_request():
     now[0] = 20
     clock.settle({"output_tokens": 800}, cap)
     assert (clock.remaining, clock.non_model, clock.pure_wait) == (74, 6, 14)
-    assert RATES == {
-        ("deepseek-flash", "high"): 200,
-        ("gpt-6-luna", "high"): 120,
-        (MODEL, "high"): 40,
-        ("gpt-6.2-sol", "xhigh"): 50,
-    }
 
 
 def test_gateway_holds_tool_until_usage_and_isolates_eight_trials(tmp_path):

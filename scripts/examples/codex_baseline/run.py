@@ -17,7 +17,7 @@ from pathlib import Path
 import yaml
 from harbor.models.job.config import JobConfig
 
-from evolve.integrations.harbor._model_clock import MAX_OUTPUT_TOKENS, MODE, RATES
+from evolve.integrations.harbor._model_clock import MAX_OUTPUT_TOKENS, MODE, RATE_CONFIG_TEXT, RATE_SNAPSHOT_ENV, RATES
 
 TASK_ROOT = Path.home() / "agent_rsi/harness-tax-rsihub"
 TEMPLATE_ASSETS = TASK_ROOT / "runtime/codex-luna-full-baseline-20261203/assets"
@@ -215,6 +215,12 @@ def write_configs(run_root: Path, assets: Path, model: str, effort: str) -> dict
         previous = json.loads(manifest_path.read_text())
         if (previous.get("agent_clock"), previous.get("model")) != (MODE, model):
             raise SystemExit("Use a new run directory for a different model or timing protocol.")
+        if (
+            previous.get("reasoning_effort"),
+            previous.get("tokens_per_second"),
+            previous.get("model_max_output_tokens"),
+        ) != (effort, RATES[model, effort], MAX_OUTPUT_TOKENS[model]):
+            raise SystemExit("The model's clock profile differs from the recorded run. Use a new run directory.")
     configs = {}
     for key in SUITES:
         config = make_config(key, run_root, assets, package_proxy, model, effort)
@@ -281,6 +287,7 @@ async def run_one(key: str, run_root: Path) -> int:
         **os.environ,
         "PYTHONPATH": str(SOURCE_DIR),
         "RSIHUB_AGENT_CLOCK": MODE,
+        RATE_SNAPSHOT_ENV: RATE_CONFIG_TEXT,
         "RSIHUB_CLOCK_UPSTREAM": upstream,
         "RSIHUB_CLOCK_CREDENTIAL": credential,
         "RSIHUB_CLOCK_PROXY": proxy,

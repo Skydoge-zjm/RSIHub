@@ -1,24 +1,48 @@
 """Main-agent experiment time, measured at the Harbor process boundary."""
 
 import math
+import os
 import time
+import tomllib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 MODE = "model-rate-v1"
-# Frozen experiment constants, in generated tokens/second (reasoning included).
-RATES = {
-    ("deepseek-flash", "high"): 200,
-    ("gpt-6-luna", "high"): 120,
-    ("gpt-6.1-terra", "high"): 40,
-    ("gpt-6.2-sol", "xhigh"): 50,
-}
-MAX_OUTPUT_TOKENS = {
-    "deepseek-flash": 393_216,
-    "gpt-6-luna": 128_000,
-    "gpt-6.1-terra": 128_000,
-    "gpt-6.2-sol": 128_000,
-}
+RATE_CONFIG_FILE = Path(__file__).with_name("model_rates.toml")
+RATE_SNAPSHOT_ENV = "RSIHUB_CLOCK_RATE_SNAPSHOT"
+
+
+def parse_rate_config(text: str) -> tuple[dict[tuple[str, str], float], dict[str, int]]:
+    profiles = tomllib.loads(text)
+    if not profiles:
+        raise ValueError("model_rates.toml must define at least one model")
+    rates, limits = {}, {}
+    for model, profile in profiles.items():
+        if not isinstance(profile, dict) or set(profile) != {
+            "reasoning_effort",
+            "tokens_per_second",
+            "max_output_tokens",
+        }:
+            raise ValueError(
+                f"model_rates.toml: {model!r} requires reasoning_effort, tokens_per_second and max_output_tokens"
+            )
+        effort, rate, limit = profile["reasoning_effort"], profile["tokens_per_second"], profile["max_output_tokens"]
+        if not model.strip() or not isinstance(effort, str) or not effort.strip():
+            raise ValueError(f"model_rates.toml: empty model or reasoning_effort for {model!r}")
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0:
+            raise ValueError(f"model_rates.toml: {model!r} tokens_per_second must be positive and finite")
+        if type(limit) is not int or limit < 1:
+            raise ValueError(f"model_rates.toml: {model!r} max_output_tokens must be a positive integer")
+        rates[model, effort], limits[model] = rate, limit
+    return rates, limits
+
+
+# Both Harbor subprocesses receive the exact TOML read by the launcher.
+RATE_CONFIG_TEXT = os.environ.get(RATE_SNAPSHOT_ENV)
+if RATE_CONFIG_TEXT is None:
+    RATE_CONFIG_TEXT = RATE_CONFIG_FILE.read_text(encoding="utf-8-sig")
+RATES, MAX_OUTPUT_TOKENS = parse_rate_config(RATE_CONFIG_TEXT)
 
 
 class ClockMeteringError(RuntimeError):

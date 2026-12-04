@@ -11,6 +11,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from evolve.integrations.harbor._model_clock import RATE_SNAPSHOT_ENV
 from scripts.examples.codex_baseline import run as campaign
 
 
@@ -121,6 +122,7 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                 **os.environ,
                 "PYTHONPATH": str(campaign.SOURCE_DIR),
                 "RSIHUB_AGENT_CLOCK": campaign.MODE,
+                RATE_SNAPSHOT_ENV: f'["{model}"]\nreasoning_effort="high"\ntokens_per_second=40\nmax_output_tokens=128000',
                 "RSIHUB_CLOCK_UPSTREAM": str(server.make_url("")),
                 "RSIHUB_CLOCK_CREDENTIAL": "synthetic",
                 "RSIHUB_CLOCK_PROXY": "",
