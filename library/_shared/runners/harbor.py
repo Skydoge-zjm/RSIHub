@@ -882,6 +882,8 @@ def _base_command(
     model = config.get("model")
     if model:
         command.extend(["--model", str(model)])
+    if "agent_timeout_sec" in config:
+        command.extend(["--agent-timeout", str(config["agent_timeout_sec"])])
     kwargs = config.get("agent_kwargs")
     if isinstance(kwargs, dict):
         for key, value in kwargs.items():

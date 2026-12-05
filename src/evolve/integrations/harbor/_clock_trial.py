@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from aiohttp import ClientSession, ClientTimeout, web
 from harbor.models.trial.error_policy import ErrorPolicyOverride
+from harbor.models.trial.result import StepResult, TrialResult
 from harbor.trial.errors import AgentTimeoutError
 from harbor.trial.single_step import SingleStepTrial
 from harbor.verifier.verifier import VerifierOutputParseError
@@ -124,6 +125,7 @@ class ClockedSingleStepTrial(SingleStepTrial):
             should_retry=self._valid_binary_scores, should_grade=False, has_valid_reward=False
         )
         self._relay: ClockGateway | None = None
+        self._clock_receipt: dict[str, object] | None = None
         try:
             super().__init__(config, **kwargs)
         except BaseException:
@@ -171,6 +173,13 @@ class ClockedSingleStepTrial(SingleStepTrial):
         if self._valid_binary_scores and result is not None and (result.rewards or {}).get("reward") not in (0, 1):
             raise VerifierOutputParseError("Expected a binary DeepSWE reward")
 
+    async def _sync_agent_output(self, target: TrialResult | StepResult) -> None:
+        # Harbor only converts the native Codex trace when the context is empty.
+        await super()._sync_agent_output(target)
+        context = target.agent_result
+        if context is not None and self._clock_receipt is not None:
+            context.metadata = {**(context.metadata or {}), "agent_clock": self._clock_receipt}
+
     async def _run_agent_phase(self, *, timeout_sec, **kwargs):
         if not self.agent_environment.is_path_mounted(self.agent_env_paths.agent_dir, self.paths.agent_dir):
             raise ClockMeteringError("live Codex event log is unavailable")
@@ -195,13 +204,9 @@ class ClockedSingleStepTrial(SingleStepTrial):
             try:
                 return await supervise(original(**arguments), clock, self.paths.trial_dir)
             finally:
-                ctx = arguments["context"]
-                ctx.metadata = {
-                    **(ctx.metadata or {}),
-                    "agent_clock": {
-                        **clock.snapshot(),
-                        "agent_phase_wall_s": clock.now() - clock.started,
-                    },
+                self._clock_receipt = {
+                    **clock.snapshot(),
+                    "agent_phase_wall_s": clock.now() - clock.started,
                 }
 
         # Harbor retains its network, log sync, setup and verifier phase scopes.

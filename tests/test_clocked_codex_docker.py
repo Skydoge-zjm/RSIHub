@@ -169,6 +169,8 @@ def test_real_codex_reference_deadline(tmp_path, suite):
                 assert (err, score, calls["slow"]) == (None, 1, 2), (err, score, calls, tmp_path)
                 assert receipt["wall_elapsed_s"] > 12 > receipt["elapsed_s"]
                 assert receipt["model_reference_s"] == 2
+                trajectory_path = tmp_path / "jobs" / "clock-smoke" / r["trial_name"] / "agent" / "trajectory.json"
+                assert json.loads(trajectory_path.read_text())["steps"]
             else:
                 assert (err, score, calls["exhaust"]) == ("AgentTimeoutError", 0, 1), (err, score, calls, tmp_path)
         print("clock smoke", [(r["task_name"], r["agent_result"]["metadata"]["agent_clock"]) for r in trials])

@@ -25,6 +25,8 @@ Use the workspace console for preflight and a one-task full-loop smoke.
 
 ```bash
 export PATH="$HOME/agent_rsi/RSIHub-harbor027/.venv/bin:$HOME/.local/bin:$PATH"
+export UV_CACHE_DIR="$HOME/agent_rsi/harness-tax-rsihub/runtime/uv-cache"
+export UV_OFFLINE=1
 cd ~/agent_rsi/harness-tax-rsihub/workspaces/deepswe11-terra-codex-ahe
 ./evolve preflight .
 ./evolve smoke . --task python-statemachine-state-data-scoping

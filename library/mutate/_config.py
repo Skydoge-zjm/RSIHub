@@ -6,6 +6,7 @@ RUNNER_CONFIG = Config(
     {
         "environment_build_timeout_multiplier": number(minimum=0.000001),
         "agent_setup_timeout_multiplier": number(minimum=0.000001),
+        "agent_timeout_sec": number(minimum=0.000001, description="Harbor exec agent time per attempt."),
         "verifier_timeout_multiplier": number(minimum=0.000001),
         "model_endpoint_route": string(
             choices=("bypass", "inherit"),

@@ -11,8 +11,13 @@ surface:
     - target/prompt.md
     - target/codex.toml
     - target/skills/**
+    - target/.agents
+    - target/.agents/plugins
     - target/.agents/plugins/marketplace.json
+    - target/plugins
     - target/plugins/evolve-target/**
+    # The Harbor return bundle carries this file to AHE, which consumes it before committing.
+    - target/.ahe-change-manifest.json
   exclude: []
 operators:
   select: {operator: ahe_latest, timeout_s: 600, config: {}}
@@ -35,6 +40,7 @@ operators:
       agent: evolve.integrations.harbor.codex_candidate:ResponsesCodexAgent
       model: openai/gpt-6.2-sol
       image: agent-rsi/ahe-codex:0.171.0
+      agent_timeout_sec: 3000
       model_endpoint_route: inherit
       agent_kwargs: {version: "0.171.0", skip_install: true, reasoning_effort: xhigh, web_search: disabled}
       agent_env:

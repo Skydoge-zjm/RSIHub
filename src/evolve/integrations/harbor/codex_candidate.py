@@ -10,6 +10,13 @@ from harbor.agents.installed.codex import Codex
 class ResponsesCodexAgent(Codex):
     """Codex adapter for an OpenAI-compatible HTTP Responses endpoint."""
 
+    def parse_version(self, stdout: str) -> str:
+        # Some container launches print a temp-directory warning before the version.
+        for line in stdout.splitlines():
+            if line.strip().startswith("codex-cli "):
+                return super().parse_version(line)
+        return super().parse_version(stdout)
+
     def build_cli_flags(self) -> str:
         base_url = self._get_env("OPENAI_BASE_URL") or self._get_env("OPENAI_API_BASE")
         if not base_url:
