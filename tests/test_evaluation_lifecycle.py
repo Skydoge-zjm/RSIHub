@@ -174,7 +174,9 @@ def test_candidate_infrastructure_failure_is_recorded_without_automatic_retry(
 def test_retry_cancelled_candidate_supersedes_attempt_and_finalizes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    workspace = _lifecycle_workspace(tmp_path, {"candidate": ["cancelled", "benchmark_complete"]})
+    workspace = _lifecycle_workspace(
+        tmp_path, {"genesis": ["benchmark_complete"], "candidate": ["cancelled", "benchmark_complete"]}
+    )
     monkeypatch.setenv("EVOLVE_AGENT_COMMAND", smoke_agent_command())
     run(RunOptions(workspace, max_generations=1))
     assert rows_by_genid(workspace)["1"]["status"] == "cancelled"
