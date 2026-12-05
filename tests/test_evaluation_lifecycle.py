@@ -171,6 +171,30 @@ def test_candidate_infrastructure_failure_is_recorded_without_automatic_retry(
     assert rows_by_genid(workspace)["1"]["status"] == "infrastructure_failed"
 
 
+def test_retry_cancelled_candidate_supersedes_attempt_and_finalizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _lifecycle_workspace(tmp_path, {"candidate": ["cancelled", "benchmark_complete"]})
+    monkeypatch.setenv("EVOLVE_AGENT_COMMAND", smoke_agent_command())
+    run(RunOptions(workspace, max_generations=1))
+    assert rows_by_genid(workspace)["1"]["status"] == "cancelled"
+
+    retried = run_evolve("retry", str(workspace), "1")
+    assert retried.returncode == 0, retried.stderr
+    row = rows_by_genid(workspace)["1"]
+    assert row["attempt"] == 2
+    assert row["outcome"] == "benchmark_complete"
+    assert row["pending_gate_record"] is True
+    assert [event["outcome"] for event in _evaluation_events(workspace, "1")] == [
+        "cancelled",
+        "benchmark_complete",
+    ]
+
+    finalized = run_evolve("finalize", str(workspace), "1", "--parent", "0")
+    assert finalized.returncode == 0, finalized.stderr
+    assert rows_by_genid(workspace)["1"]["pending_gate_record"] is False
+
+
 def test_agent_prepare_uses_development_only_then_continuous_seal_compares_baseline(tmp_path: Path) -> None:
     from evolve.agent_driver import AgentLimits, execute_action, parse_action, seal_research, start_session
     from evolve.orchestration import prepare_agent_baseline
