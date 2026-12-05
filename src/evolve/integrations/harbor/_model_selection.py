@@ -90,7 +90,7 @@ CLOCK_AGENT_URL = "http://127.0.0.1:18457/v1"
 
 
 def clock_workspace_environment(workspace: Path) -> dict[str, str]:
-    """Resolve the pinned Target and meta-agent routes from the private provider registry."""
+    """Resolve the pinned Target, Debugger, and Mutator routes from the private registry."""
     if not (workspace / "evaluator/clock-selection.json").is_file():
         return {}
     pin = json.loads(git(workspace, "show", "gen/0:evaluator/clock-selection.json").stdout)

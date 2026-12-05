@@ -36,7 +36,7 @@ operators:
       model: openai/gpt-6.2-sol
       image: agent-rsi/ahe-codex:0.171.0
       model_endpoint_route: inherit
-      agent_kwargs: {version: "0.171.0", reasoning_effort: xhigh, web_search: disabled}
+      agent_kwargs: {version: "0.171.0", skip_install: true, reasoning_effort: xhigh, web_search: disabled}
       agent_env:
         OPENAI_BASE_URL: "${RSIHUB_META_BASE_URL}"
         OPENAI_API_KEY: "${RSIHUB_META_API_KEY}"

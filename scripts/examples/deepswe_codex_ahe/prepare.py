@@ -70,6 +70,26 @@ def prepare(experiment: Path, workspace: Path) -> None:
     missing = baseline.check_images([mutate["image"]])["missing"]
     if missing:
         raise ValueError(f"The meta-agent image is missing: {missing[0]}")
+    version = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--pull=never",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "codex",
+            mutate["image"],
+            "--version",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout.strip()
+    if version != f"codex-cli {mutate['agent_kwargs']['version']}":
+        raise ValueError("The debugger and mutator image does not contain the specified Codex version")
     network = baseline.read_plan()["network"]
     relay = network["proxy_relay"]
     pin = {

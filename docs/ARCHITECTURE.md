@@ -18,7 +18,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 
 | File | Budget (lines) | Responsibility (one line — keep it true) |
 | `integrations/harbor/_model_clock.py` | 200 | load shared model profiles from TOML and charge output tokens and non-inference time |
-| `integrations/harbor/_model_selection.py` | 130 | resolve provider credentials and frozen Target and meta-agent model selections |
+| `integrations/harbor/_model_selection.py` | 130 | resolve provider credentials and frozen model selections for evaluation and evolution |
 | `integrations/harbor/_clock_gateway.py` | 250 | reserve and settle Responses usage before releasing output, journaling trial and suite telemetry |
 | `integrations/harbor/_clock_trial.py` | 240 | enforce reference-time deadlines inside pinned Harbor's agent phase and publish receipts |
 | --- | --- | --- |

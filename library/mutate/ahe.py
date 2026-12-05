@@ -85,7 +85,8 @@ evolution workflow, evidence paths, KEEP/REVISE/ROLLBACK decisions, or manifest
 requirements into target files. Do not refer to debuggers or other
 evolution-only context in target runtime prompts, skills, or plugin output.
 Canonical evaluation uses the Codex adapter declared in the workspace
-configuration. It loads candidate behavior files and invokes the pinned CLI.
+configuration. It loads candidate behavior files, installs the candidate plugin
+into a temporary Codex home when one is present, and invokes the pinned CLI.
 Make changes on that execution path.
 
 Current debugger reports evaluate the selected parent. The new edit will be

@@ -80,9 +80,7 @@ def _load_profiles() -> dict[str, Claim]:
             or not isinstance(memory_mb, int)
             or memory_mb < 1
         ):
-            raise ValueError(
-                f"resource profile for {task_name} requires positive integer cpu and memory_mb"
-            )
+            raise ValueError(f"resource profile for {task_name} requires positive integer cpu and memory_mb")
         profiles[task_name] = Claim(cpu, memory_mb)
     return profiles
 
@@ -116,14 +114,12 @@ class ResourcePolicy:
             raise ValueError(f"unknown Harbor resource policy: {self.name}")
         self.cpu_fraction = _fraction("HARBOR_RESOURCE_CPU_FRACTION", 0.5)
         self.memory_fraction = _fraction("HARBOR_RESOURCE_MEMORY_FRACTION", 0.25)
-        self.memory_floor_mb = _positive_int("HARBOR_RESOURCE_MEMORY_FLOOR_MB", 1024)
-        self.memory_cap_mb = _positive_int("HARBOR_RESOURCE_MEMORY_CAP_MB", 6144)
-        if (
-            self.memory_floor_mb is None
-            or self.memory_cap_mb is None
-            or self.memory_floor_mb > self.memory_cap_mb
-        ):
+        memory_floor_mb = _positive_int("HARBOR_RESOURCE_MEMORY_FLOOR_MB", 1024)
+        memory_cap_mb = _positive_int("HARBOR_RESOURCE_MEMORY_CAP_MB", 6144)
+        if memory_floor_mb is None or memory_cap_mb is None or memory_floor_mb > memory_cap_mb:
             raise ValueError("resource memory floor must not exceed the memory cap")
+        self.memory_floor_mb = memory_floor_mb
+        self.memory_cap_mb = memory_cap_mb
         self.max_active = min(
             n_concurrent,
             _positive_int("HARBOR_RESOURCE_MAX_ACTIVE", n_concurrent) or n_concurrent,
@@ -145,10 +141,7 @@ class ResourcePolicy:
         calibrated = self.profiles.get(task_name)
         if calibrated is not None:
             if calibrated.cpu > official.cpu or calibrated.memory_mb > official.memory_mb:
-                raise ValueError(
-                    f"{trial_name}: profile reservation {calibrated} "
-                    f"exceeds declared limit {official}"
-                )
+                raise ValueError(f"{trial_name}: profile reservation {calibrated} exceeds declared limit {official}")
             return Admission(official, calibrated, "profile")
 
         cpu = max(1, math.ceil(official.cpu * self.cpu_fraction))

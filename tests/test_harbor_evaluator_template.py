@@ -970,7 +970,10 @@ def test_harbor_single_smoke_forces_one_task_attempt_and_worker() -> None:
 def test_harbor_evaluator_uses_shared_mount_resolver() -> None:
     text = _eval_sh("harbor", "fixture")
     assert "from evolve.integrations.harbor._runtime_plan import " in text
-    assert "mounts = resolve_mounts(os.environ, Path(sys.argv[3]))" in text
+    assert (
+        'mounts = resolve_mounts(os.environ, Path(sys.argv[3]), fixed_mounts=Path("evaluator/benchmark-mounts.json"))'
+        in text
+    )
 
 
 def test_harbor_rejects_malformed_candidate_runtime_before_launch(tmp_path: Path) -> None:

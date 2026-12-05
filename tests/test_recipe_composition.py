@@ -22,6 +22,7 @@ from evolve.workspace import InitOptions, _write_target, init_workspace
 
 CANDIDATE = "evolve.integrations.harbor.miniswe_candidate:CandidateMiniSweAgent"
 OPTIONAL_INTEGRATIONS = {
+    "evolve.integrations.harbor.codex_benchmark",
     "evolve.integrations.harbor.codex_candidate",
     "evolve.integrations.harbor.isolated_candidate",
     "evolve.integrations.harbor.miniswe_task_file",
