@@ -304,6 +304,7 @@ def evaluate(
                             partial_floor=float(evaluator.get("partial_floor", 0.9)),
                             benchmark_timeout_is_zero=timeout_zero,
                             cost_usd=read_cost(run_dir),
+                            score_over_valid_trials=evaluator.get("score_policy") == "valid_binary",
                             wall_s=time.monotonic() - start,
                             artifacts=_evaluation_artifact_reference(workspace, run_dir),
                         )

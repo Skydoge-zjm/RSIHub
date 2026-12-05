@@ -263,9 +263,7 @@ def _write_files(
     resource_policy = evaluator.get("resource_policy")
     if resource_policy is not None:
         if resource_policy not in {"greedy-largest-fitting", "calibrated-largest-fitting"}:
-            raise ValueError(
-                "evaluator.resource_policy must be greedy-largest-fitting or calibrated-largest-fitting"
-            )
+            raise ValueError("evaluator.resource_policy must be greedy-largest-fitting or calibrated-largest-fitting")
         if resource_cpu_slots is None and resource_memory_mb is None:
             raise ValueError("evaluator.resource_policy requires a CPU or memory budget")
     task_scope = str(evaluator.get("task_scope", "partitioned"))
@@ -338,6 +336,8 @@ def _write_files(
             resource_memory_cap_mb=resource_memory_cap_mb,
             resource_min_available_memory_mb=resource_min_available_memory_mb,
             resource_profile=resource_profile,
+            agent_clock=evaluator.get("agent_clock"),
+            valid_binary_scores=evaluator.get("score_policy") == "valid_binary",
         ),
         "evaluator/agent.env": _agent_env(evaluator.get("agent_env")),
         "evaluator/verifier.env": _agent_env(evaluator.get("verifier_env")),
@@ -463,6 +463,13 @@ def _component_manifest(
 
 def _validate_evaluator_config(evaluator: dict[str, Any]) -> None:
     normalize_evaluator_config(evaluator)
+    if evaluator.get("score_policy") not in (None, "valid_binary"):
+        raise ValueError("evaluator.score_policy must be valid_binary")
+    if evaluator.get("agent_clock") is not None:
+        if evaluator["agent_clock"] != "model-rate-v1" or evaluator["engine"] != "harbor":
+            raise ValueError("model-rate-v1 is the supported Harbor agent clock")
+        if not (evaluator.get("resource_cpu_slots") or evaluator.get("resource_memory_mb")):
+            raise ValueError("the Harbor agent clock requires resource scheduling")
     engine = str(evaluator.get("engine") or "")
     _evaluator_scaffold(engine, "engine.sh")
     if engine == "harbor" and not evaluator.get("agent"):
@@ -821,6 +828,8 @@ def _eval_env(
     resource_memory_cap_mb: int | None = None,
     resource_min_available_memory_mb: int | None = None,
     resource_profile: str | None = None,
+    agent_clock: str | None = None,
+    valid_binary_scores: bool = False,
 ) -> str:
     expected_trials = tasks_per_round * max(trials, 1)
     text = (
@@ -870,6 +879,10 @@ def _eval_env(
         text += f"HARBOR_RESOURCE_PROFILE={shlex.quote(resource_profile)}\n"
     if model:
         text += f"EVOLVE_HARBOR_MODEL={shlex.quote(model)}\n"
+    if agent_clock:
+        text += f"EVOLVE_HARBOR_AGENT_CLOCK={shlex.quote(agent_clock)}\n"
+    if valid_binary_scores:
+        text += "EVOLVE_HARBOR_VALID_BINARY_SCORES=1\n"
     return text + (f"EVOLVE_HARBOR_TASK_FILE={shlex.quote(task_file)}\n" if task_file else "")
 
 

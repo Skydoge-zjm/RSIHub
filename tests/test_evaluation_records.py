@@ -73,6 +73,20 @@ def test_missing_evidence_is_infrastructure() -> None:
     assert record.score is None
 
 
+def test_valid_trial_score_excludes_ungraded_trials() -> None:
+    trials = (
+        TrialResult("passed", 0, Outcome.BENCHMARK_COMPLETE, 1.0, "benchmark"),
+        TrialResult("failed", 0, Outcome.BENCHMARK_COMPLETE, 0.0, "benchmark"),
+        TrialResult("ungraded", 0, Outcome.INFRASTRUCTURE_FAILED, None, "evaluator", "VerifierTimeoutError"),
+    )
+    record = classify_evaluation(
+        **record_values(), trials=trials, expected_trials=3, partial_floor=0.65, score_over_valid_trials=True
+    )
+    assert record.selection_eligible
+    assert record.scoreable_trials == 2
+    assert record.score == 0.5
+
+
 def test_materialized_missing_trial_is_infrastructure_not_timeout() -> None:
     trial = TrialResult(
         "task",

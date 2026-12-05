@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from harbor.models.trial.error_policy import ErrorPolicyOverride
 from harbor.trial.errors import AgentTimeoutError
 from harbor.trial.single_step import SingleStepTrial
+from harbor.verifier.verifier import VerifierOutputParseError
 
 from ._clock_gateway import ClockGateway
 from ._model_clock import MODE, MODEL_PROFILES, ClockExpired, ClockMeteringError, ModelClock
@@ -118,8 +119,9 @@ class ClockedSingleStepTrial(SingleStepTrial):
             {"type": "bind", "source": str(mount_dir), "target": target, "read_only": True},
         ]
         config.agent.env = {**(config.agent.env or {}), "RSIHUB_AGENT_CLOCK": MODE}
+        self._valid_binary_scores = os.environ.get("EVOLVE_HARBOR_VALID_BINARY_SCORES") == "1"
         config.override_error_policy["ClockMeteringError"] = ErrorPolicyOverride(
-            should_retry=False, should_grade=False, has_valid_reward=False
+            should_retry=self._valid_binary_scores, should_grade=False, has_valid_reward=False
         )
         self._relay: ClockGateway | None = None
         try:
@@ -162,6 +164,12 @@ class ClockedSingleStepTrial(SingleStepTrial):
             {"type": "bind", "source": str(self.paths.agent_dir.resolve()), "target": dest},
         ]
         super()._init_agent_environment()
+
+    async def _run_verifier(self) -> None:
+        await super()._run_verifier()
+        result = self.result.verifier_result
+        if self._valid_binary_scores and result is not None and (result.rewards or {}).get("reward") not in (0, 1):
+            raise VerifierOutputParseError("Expected a binary DeepSWE reward")
 
     async def _run_agent_phase(self, *, timeout_sec, **kwargs):
         if not self.agent_environment.is_path_mounted(self.agent_env_paths.agent_dir, self.paths.agent_dir):

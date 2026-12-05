@@ -45,17 +45,26 @@ def _enable_live_output(enabled: bool) -> None:
 
 @contextmanager
 def _workspace_environment(workspace: Path) -> Iterator[None]:
+    from .integrations.harbor._model_selection import clock_workspace_environment
+
     workspace_env = workspace.resolve() / ".env"
-    added: list[str] = []
+    previous: dict[str, str | None] = {}
     try:
         for name, value in dotenv_values(workspace_env).items():
             if value is not None and name not in os.environ:
                 os.environ[name] = value
-                added.append(name)
+                previous[name] = None
+        for name, value in clock_workspace_environment(workspace.resolve()).items():
+            if name not in previous:
+                previous[name] = os.environ.get(name)
+            os.environ[name] = value
         yield
     finally:
-        for name in reversed(added):
-            os.environ.pop(name, None)
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def _guard(fn):

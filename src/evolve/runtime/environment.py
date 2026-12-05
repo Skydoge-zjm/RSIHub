@@ -157,6 +157,11 @@ def resolve_evaluator_runtime_environment(
     evaluator: Mapping[str, object],
     environment: Mapping[str, str],
 ) -> RuntimeEnvironmentPlan:
+    if evaluator.get("agent_clock") == "model-rate-v1":
+        # The clock gateway has its own upstream route. DeepSWE's task and
+        # verifier containers need no inherited HTTP proxy.
+        proxy_names = {name for aliases in _PROXY_ALIASES[:-1] for name in aliases}
+        environment = {name: value for name, value in environment.items() if name not in proxy_names}
     agent_kind = str(evaluator.get("agent") or "")
     runtime_path = checkout / "evaluator" / "runtime.json"
     if not runtime_path.is_file():

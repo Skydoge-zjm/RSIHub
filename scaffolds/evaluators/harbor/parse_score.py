@@ -78,8 +78,9 @@ def main(argv: list[str]) -> int:
     harbor_rc = int(argv[3])
     env_values = _load_eval_env(Path("evaluator") / "eval.env")
     expected_trials = _expected_trials(run_dir, env_values)
-    rewards = write_harbor_artifacts(jobs_dir, run_dir)
-    if not rewards:
+    valid_binary_scores = env_values.get("EVOLVE_HARBOR_VALID_BINARY_SCORES") == "1"
+    rewards = write_harbor_artifacts(jobs_dir, run_dir, valid_binary_scores=valid_binary_scores)
+    if not rewards and not valid_binary_scores:
         for reward_path in sorted(jobs_dir.rglob("verifier/reward.txt")) if jobs_dir.exists() else []:
             try:
                 rewards.append(float(reward_path.read_text().strip()))

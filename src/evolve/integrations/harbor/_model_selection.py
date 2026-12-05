@@ -1,5 +1,6 @@
-"""Resolve one provider/model selection before launching a baseline."""
+"""Resolve provider-scoped benchmark selections without persisting credentials."""
 
+import json
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from evolve.git import git
 from evolve.runtime.config import model_endpoint_digest, normalize_model_endpoint
 
 _ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -82,3 +84,35 @@ def legacy_model(env_path: Path, model: str) -> ModelSelection:
     base_url = required_text(values.get("OPENAI_BASE_URL"), "OPENAI_BASE_URL in api_env_file")
     api_key = required_text(values.get("OPENAI_API_KEY") or values.get("MSWEA_API_KEY"), "API key in api_env_file")
     return ModelSelection(None, model, model, model, normalize_model_endpoint(base_url), api_key)
+
+
+CLOCK_AGENT_URL = "http://127.0.0.1:18457/v1"
+
+
+def clock_workspace_environment(workspace: Path) -> dict[str, str]:
+    """Resolve the pinned Target and meta-agent routes from the private provider registry."""
+    if not (workspace / "evaluator/clock-selection.json").is_file():
+        return {}
+    pin = json.loads(git(workspace, "show", "gen/0:evaluator/clock-selection.json").stdout)
+    model_info = tomllib.loads(git(workspace, "show", "gen/0:evaluator/model-info.toml").stdout)
+    providers = Path(pin["providers_file"])
+    roles = {}
+    for role in ("target", "meta"):
+        expected = pin[role]
+        selected = select_model(providers, model_info, expected["provider"], expected["model"])
+        if selected.receipt() != expected:
+            raise ValueError(f"Live {role} provider endpoint differs from the frozen experiment")
+        roles[role] = selected
+    target, meta = roles["target"], roles["meta"]
+    return {
+        "OPENAI_BASE_URL": CLOCK_AGENT_URL,
+        "OPENAI_API_BASE": CLOCK_AGENT_URL,
+        "OPENAI_API_KEY": "trial-local",
+        "RSIHUB_CLOCK_UPSTREAM": target.base_url,
+        "RSIHUB_CLOCK_CREDENTIAL": target.api_key,
+        "RSIHUB_CLOCK_API_MODEL": target.api_model,
+        "RSIHUB_CLOCK_PROXY": pin["clock_proxy"],
+        "RSIHUB_META_BASE_URL": meta.base_url,
+        "RSIHUB_META_API_KEY": meta.api_key,
+        "RSIHUB_META_PROXY": pin["meta_proxy"],
+    }

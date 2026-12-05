@@ -1,0 +1,4 @@
+# The initial harness uses Codex's context and output defaults.
+# [codex] accepts reasoning_summary.
+# [compaction] accepts auto_compact_token_limit,
+# auto_compact_token_limit_scope (total or body_after_prefix), and tool_output_token_limit.

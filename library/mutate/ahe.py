@@ -84,9 +84,9 @@ include only guidance usable by the benchmark-solving agent. Do not copy this
 evolution workflow, evidence paths, KEEP/REVISE/ROLLBACK decisions, or manifest
 requirements into target files. Do not refer to debuggers or other
 evolution-only context in target runtime prompts, skills, or plugin output.
-Canonical evaluation runs `target.agent:HarborAgent`, installs the candidate
-plugin into a temporary Codex home, and invokes the pinned Codex CLI. Make
-changes on that execution path.
+Canonical evaluation uses the Codex adapter declared in the workspace
+configuration. It loads candidate behavior files and invokes the pinned CLI.
+Make changes on that execution path.
 
 Current debugger reports evaluate the selected parent. The new edit will be
 evaluated by the next loop. Do not edit the evaluator, mechanism, archive,

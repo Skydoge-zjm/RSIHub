@@ -1,0 +1,10 @@
+providers_file = "providers.toml"
+model_info_file = "model_info.toml"
+
+[target]
+provider = "gpt-relay"
+model = "gpt-6.1-terra"
+
+[meta]
+provider = "gpt-relay"
+model = "gpt-6.2-sol"

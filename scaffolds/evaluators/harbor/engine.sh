@@ -3,7 +3,18 @@ unset HARBOR_RESOURCE_CPU_SLOTS HARBOR_RESOURCE_MEMORY_MB HARBOR_RESOURCE_POLICY
 unset HARBOR_RESOURCE_MAX_ACTIVE HARBOR_RESOURCE_CPU_FRACTION HARBOR_RESOURCE_MEMORY_FRACTION
 unset HARBOR_RESOURCE_MEMORY_FLOOR_MB HARBOR_RESOURCE_MEMORY_CAP_MB HARBOR_RESOURCE_PROFILE
 unset HARBOR_RESOURCE_MIN_AVAILABLE_MEMORY_MB
+unset EVOLVE_HARBOR_AGENT_CLOCK EVOLVE_HARBOR_VALID_BINARY_SCORES
 . evaluator/eval.env
+if [ "${EVOLVE_HARBOR_AGENT_CLOCK:-}" = model-rate-v1 ]; then
+  : "${RSIHUB_CLOCK_UPSTREAM:?clocked evaluation requires the host model endpoint}"
+  : "${RSIHUB_CLOCK_CREDENTIAL:?clocked evaluation requires a host credential}"
+  RSIHUB_CLOCK_RATE_SNAPSHOT=$(cat evaluator/model-info.toml)
+  export RSIHUB_CLOCK_RATE_SNAPSHOT
+  export RSIHUB_AGENT_CLOCK="$EVOLVE_HARBOR_AGENT_CLOCK"
+  export RSIHUB_CLOCK_JOURNAL="$EVOLVE_RUN_DIR/model-requests.jsonl"
+else
+  unset RSIHUB_AGENT_CLOCK
+fi
 if [ "${EVOLVE_EXECUTION_BACKEND:-}" = "local" ]; then
   case "${EVOLVE_HARBOR_ENVIRONMENT:-}" in
     *:LocalEnvironment) ;;
@@ -161,7 +172,7 @@ from evolve.integrations.harbor._runtime_plan import resolve_mounts, write_compo
 environment = json.loads(sys.argv[1])
 if not isinstance(environment, dict):
     raise SystemExit("candidate runtime environment must be an object")
-mounts = resolve_mounts(os.environ, Path(sys.argv[3]))
+mounts = resolve_mounts(os.environ, Path(sys.argv[3]), fixed_mounts=Path("evaluator/benchmark-mounts.json"))
 entries = []
 for key, value in sorted(environment.items()):
     if not isinstance(key, str) or not isinstance(value, str) or "\n" in key + value or "=" in key:
@@ -387,6 +398,12 @@ if [ -n "${EVOLVE_HARBOR_MAX_RETRIES:-}" ]; then
   set -- "$@" --retry-exclude AgentTimeoutError
   set -- "$@" --retry-exclude EvolveCandidateInvalidError
   set -- "$@" --retry-exclude ApiUsageLimitError
+  if [ "${EVOLVE_HARBOR_VALID_BINARY_SCORES:-}" = 1 ]; then
+    for retry_error in ClockMeteringError VerifierTimeoutError VerifierOutputParseError \
+      RewardFileNotFoundError RewardFileEmptyError EnvironmentStartTimeoutError; do
+      set -- "$@" --retry-include "$retry_error"
+    done
+  fi
 fi
 model_base=${agent_model_base:-${OPENAI_BASE_URL:-${OPENAI_API_BASE:-}}}
 proxy_no_configured=${EVOLVE_HARBOR_NO_PROXY:-${agent_proxy_no:-}}
@@ -418,12 +435,17 @@ PY
 )
 proxy_http=${EVOLVE_HARBOR_HTTP_PROXY:-${agent_proxy_http:-${http_proxy:-${HTTP_PROXY:-}}}}
 proxy_https=${EVOLVE_HARBOR_HTTPS_PROXY:-${agent_proxy_https:-${https_proxy:-${HTTPS_PROXY:-}}}}
-for proxy_entry in \
-  "http_proxy=$proxy_http" "HTTP_PROXY=$proxy_http" \
-  "https_proxy=$proxy_https" "HTTPS_PROXY=$proxy_https" \
-  "no_proxy=$proxy_bypass" "NO_PROXY=$proxy_bypass"; do
-  if [ -n "${proxy_entry#*=}" ]; then set -- "$@" --ae "$proxy_entry" --ve "$proxy_entry"; fi
-done
+if [ "${EVOLVE_HARBOR_AGENT_CLOCK:-}" != model-rate-v1 ]; then
+  for proxy_entry in \
+    "http_proxy=$proxy_http" "HTTP_PROXY=$proxy_http" \
+    "https_proxy=$proxy_https" "HTTPS_PROXY=$proxy_https" \
+    "no_proxy=$proxy_bypass" "NO_PROXY=$proxy_bypass"; do
+    if [ -n "${proxy_entry#*=}" ]; then set -- "$@" --ae "$proxy_entry" --ve "$proxy_entry"; fi
+  done
+else
+  set -- "$@" --ae NO_PROXY=localhost,127.0.0.1 --ae no_proxy=localhost,127.0.0.1
+fi
+export EVOLVE_HARBOR_VALID_BINARY_SCORES
 set -- "$@" --job-name "$EVOLVE_ATTEMPT_ID" --jobs-dir "$jobs_dir" --n-attempts "${EVOLVE_HARBOR_ATTEMPTS:-1}" -n "${EVOLVE_HARBOR_N_CONCURRENT:-$EVOLVE_HARBOR_N}" -y -q
 if [ -n "${HARBOR_RESOURCE_CPU_SLOTS:-}" ] || [ -n "${HARBOR_RESOURCE_MEMORY_MB:-}" ]; then
   export HARBOR_RESOURCE_CPU_SLOTS HARBOR_RESOURCE_MEMORY_MB HARBOR_RESOURCE_POLICY

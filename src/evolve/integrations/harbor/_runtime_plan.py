@@ -9,9 +9,21 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 
-def resolve_mounts(environment: Mapping[str, str], cache: Path) -> list[dict[str, Any]]:
+def resolve_mounts(
+    environment: Mapping[str, str], cache: Path, *, fixed_mounts: Path | None = None
+) -> list[dict[str, Any]]:
     raw = environment.get("EVOLVE_CANDIDATE_RUNTIME_MOUNTS_JSON")
-    if raw:
+    if fixed_mounts is not None and fixed_mounts.is_file():
+        frozen = json.loads(fixed_mounts.read_text(encoding="utf-8"))
+        if not isinstance(frozen, list) or any(
+            not isinstance(mount, dict) or mount.get("read_only") is not True for mount in frozen
+        ):
+            raise ValueError("benchmark mounts must be a list of read-only binds")
+        if raw:
+            raise ValueError("benchmark mounts and candidate-provided runtime mounts cannot be combined")
+        mounts = frozen
+        environment = {}
+    elif raw:
         try:
             mounts = json.loads(raw)
         except json.JSONDecodeError as exc:

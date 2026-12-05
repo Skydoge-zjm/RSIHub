@@ -18,7 +18,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 
 | File | Budget (lines) | Responsibility (one line — keep it true) |
 | `integrations/harbor/_model_clock.py` | 200 | load shared model profiles from TOML and charge output tokens and non-inference time |
-| `integrations/harbor/_model_selection.py` | 120 | resolve campaign provider credentials and model aliases from private configuration |
+| `integrations/harbor/_model_selection.py` | 130 | resolve provider credentials and frozen Target and meta-agent model selections |
 | `integrations/harbor/_clock_gateway.py` | 250 | reserve and settle Responses usage before releasing output, journaling trial and suite telemetry |
 | `integrations/harbor/_clock_trial.py` | 240 | enforce reference-time deadlines inside pinned Harbor's agent phase and publish receipts |
 | --- | --- | --- |
@@ -118,6 +118,7 @@ decision (and usually a demolition pass) instead of silent sprawl.
 | `integrations/harbor/isolated_candidate.py` | 325 | Harbor adapter proxy retaining candidate state in a private-file-isolated worker and scoping environment RPC to agent phases |
 | `integrations/harbor/_candidate_worker.py` | 175 | isolated candidate instance lifecycle and environment RPC client entrypoint |
 | `integrations/harbor/codex_candidate.py` | 75 | Codex adapter for OpenAI-compatible Responses endpoints |
+| `integrations/harbor/codex_benchmark.py` | 235 | shared clocked benchmark adapter and allowlisted Codex candidate behavior |
 | `integrations/harbor/miniswe_candidate.py` | 550 | exact-candidate MiniSWE Harbor evaluator agent |
 | `integrations/harbor/miniswe_task_file.py` | 130 | large-task MiniSWE mutate-runner transport |
 | `mutate_budget.py` | 150 | shared Harbor mutation retry and timeout budget calculations |
@@ -144,7 +145,7 @@ each workspace, immutable there because it sits outside the mutable surface
 | `frozen/interfaces.py` | 375 | operator ABCs, registry, result schemas, and strict operator payload validation |
 | `frozen/sdk.py` | 350 | Python operator entrypoint and file-contract IO; no library algorithm policy |
 
-Total `src/evolve/` budget: **28575 lines**. The budget admits the reference-clock runtime, the read-only experiment viewer,
+Total `src/evolve/` budget: **28820 lines**. The budget admits the reference-clock runtime, the read-only experiment viewer,
 the explicit content-backed
 evaluation-contract boundaries, the opt-in in-place Harbor runtime, and the redacted trace-analysis
 boundary between rollout and feedback assembly; if the mechanism wants to

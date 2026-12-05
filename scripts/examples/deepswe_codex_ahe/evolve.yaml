@@ -1,0 +1,91 @@
+experiment:
+  id: deepswe11-terra-codex-ahe
+  mode: driver
+  max_generations: 8
+  children_per_gen: 1
+  seed: 0
+target:
+  seed: builtin-codex
+surface:
+  include:
+    - target/prompt.md
+    - target/codex.toml
+    - target/skills/**
+    - target/.agents/plugins/marketplace.json
+    - target/plugins/evolve-target/**
+  exclude: []
+operators:
+  select: {operator: ahe_latest, timeout_s: 600, config: {}}
+  rollout: {operator: parent_evaluation, timeout_s: 600, config: {field_limit: 4000}}
+  analyze:
+    operator: ahe
+    timeout_s: 10800
+    config:
+      max_tasks: 30
+      max_concurrent: 2
+      timeout_per_task: 600
+      debugger_max_retries: 0
+      field_limit: 4000
+  mutate:
+    operator: ahe
+    timeout_s: 3600
+    config:
+      runner: harbor
+      environment: docker
+      agent: evolve.integrations.harbor.codex_candidate:ResponsesCodexAgent
+      model: openai/gpt-6.2-sol
+      image: agent-rsi/ahe-codex:0.171.0
+      model_endpoint_route: inherit
+      agent_kwargs: {version: "0.171.0", reasoning_effort: xhigh, web_search: disabled}
+      agent_env:
+        OPENAI_BASE_URL: "${RSIHUB_META_BASE_URL}"
+        OPENAI_API_KEY: "${RSIHUB_META_API_KEY}"
+        HTTP_PROXY: "${RSIHUB_META_PROXY}"
+        HTTPS_PROXY: "${RSIHUB_META_PROXY}"
+        http_proxy: "${RSIHUB_META_PROXY}"
+        https_proxy: "${RSIHUB_META_PROXY}"
+        NO_PROXY: "localhost,127.0.0.1"
+        no_proxy: "localhost,127.0.0.1"
+      editable_roots: [target]
+      expose_gate_data: false
+      prompt_path: target/prompt.md
+      skills_dir: target/skills
+      max_retries: 1
+  gate: {operator: ahe_artifact_valid, timeout_s: 600, config: {}}
+  record: {operator: jsonl, timeout_s: 600, config: {}}
+  timeout_s: 600
+execution_runtime:
+  backend: docker
+  minimum_free_gib: 80
+evaluator:
+  engine: harbor
+  environment: docker
+  dataset: datasets/deepswe-1.1-split-v2/build
+  agent: evolve.integrations.harbor.codex_benchmark:EvolvableCodexTarget
+  model: openai/gpt-6.1-terra
+  agent_clock: model-rate-v1
+  task_scope: full
+  evaluation_split: train
+  sampling: static
+  tasks_per_round: 68
+  repetitions: 1
+  n_concurrent: 8
+  max_retries: 1
+  benchmark_timeout_is_zero: true
+  partial_floor: 0.94
+  score_policy: valid_binary
+  agent_kwargs: {version: "0.173.0", reasoning_effort: high, web_search: disabled}
+  agent_env:
+    RSI_SUITE: deep
+    CODEX_MANAGED_PACKAGE_ROOT: /opt/rsi-codex-vendor
+    MODEL_CATALOG_JSON: /opt/rsi-trial/cc-switch-model-catalog.json
+    MODEL_CONTEXT_WINDOW: 1000000
+  resource_policy: calibrated-largest-fitting
+  resource_cpu_slots: 24
+  resource_memory_mb: 28672
+  resource_max_active: 8
+  resource_cpu_fraction: 0.5
+  resource_memory_fraction: 0.25
+  resource_memory_floor_mb: 1024
+  resource_memory_cap_mb: 6144
+  resource_min_available_memory_mb: 3072

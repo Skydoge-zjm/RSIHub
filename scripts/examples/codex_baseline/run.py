@@ -25,6 +25,7 @@ from evolve.integrations.harbor._model_clock import (
     parse_model_profiles,
 )
 from evolve.integrations.harbor._model_selection import (
+    CLOCK_AGENT_URL,
     ModelSelection,
     config_path,
     legacy_model,
@@ -40,7 +41,7 @@ CODEX = (
     Path.home()
     / ".nvm/versions/node/v26.13.1/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl"
 )
-BASE_URL = "http://127.0.0.1:18457/v1"
+BASE_URL = CLOCK_AGENT_URL
 SUITES = {
     "tb21": ("terminal-bench-2.1", "tb"),
     "deepswe11": ("deepswe-1.1", "deep"),
@@ -64,6 +65,16 @@ def mount(source: Path, target: str, read_only: bool = True) -> dict:
     return value
 
 
+def benchmark_mounts(assets: Path) -> list[dict]:
+    return [
+        mount(assets, "/opt/rsi-trial"),
+        mount(CODEX, "/opt/rsi-codex-vendor"),
+        mount(CODEX / "bin/codex", "/usr/local/bin/codex"),
+        mount(CODEX / "bin/codex-code-mode-host", "/usr/local/bin/codex-code-mode-host"),
+        mount(CODEX / "codex-path/rg", "/usr/local/bin/rg"),
+    ]
+
+
 def make_config(
     key: str,
     run_root: Path,
@@ -75,13 +86,7 @@ def make_config(
 ) -> dict:
     dataset, suite_marker = SUITES[key]
     tasks = task_dirs(dataset)
-    mounts = [
-        mount(assets, "/opt/rsi-trial"),
-        mount(CODEX, "/opt/rsi-codex-vendor"),
-        mount(CODEX / "bin/codex", "/usr/local/bin/codex"),
-        mount(CODEX / "bin/codex-code-mode-host", "/usr/local/bin/codex-code-mode-host"),
-        mount(CODEX / "codex-path/rg", "/usr/local/bin/rg"),
-    ]
+    mounts = benchmark_mounts(assets)
     agent_env = {
         "OPENAI_API_KEY": "trial-local",
         "OPENAI_BASE_URL": BASE_URL,

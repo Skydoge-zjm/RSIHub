@@ -722,7 +722,7 @@ def _agent_env(config: dict[str, Any]) -> dict[str, str]:
             if entry and entry not in bypass_entries:
                 bypass_entries.append(entry)
     if base_url:
-        hostname = urlsplit(base_url).hostname
+        hostname = urlsplit(os.path.expandvars(base_url)).hostname
         if not hostname:
             raise ValueError("configured model base URL has no hostname")
         if config.get("model_endpoint_route", "bypass") == "bypass" and hostname not in bypass_entries:

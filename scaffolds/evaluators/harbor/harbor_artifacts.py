@@ -55,15 +55,17 @@ def candidate_error_code(exception_info: object) -> str | None:
     return code if _SAFE_ERROR_CODE.fullmatch(code) else "candidate_invalid"
 
 
-def collect_harbor_artifacts(jobs_dir: Path) -> tuple[dict[str, Any], dict[str, Any], list[float]]:
-    trials = _load_task_trials(jobs_dir)
+def collect_harbor_artifacts(
+    jobs_dir: Path, *, valid_binary_scores: bool = False
+) -> tuple[dict[str, Any], dict[str, Any], list[float]]:
+    trials = _load_task_trials(jobs_dir, valid_binary_scores=valid_binary_scores)
     return _build_task_vector(trials), _build_artifact_index(jobs_dir, trials), _scoring_rewards(trials)
 
 
-def write_harbor_artifacts(jobs_dir: Path, run_dir: Path) -> list[float]:
+def write_harbor_artifacts(jobs_dir: Path, run_dir: Path, *, valid_binary_scores: bool = False) -> list[float]:
     _write_verifier_diagnostics(jobs_dir)
-    _write_replay_envelopes(jobs_dir)
-    task_vector, artifact_index, rewards = collect_harbor_artifacts(jobs_dir)
+    _write_replay_envelopes(jobs_dir, valid_binary_scores=valid_binary_scores)
+    task_vector, artifact_index, rewards = collect_harbor_artifacts(jobs_dir, valid_binary_scores=valid_binary_scores)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "task_vector.json").write_text(json.dumps(task_vector, indent=2, sort_keys=True) + "\n")
     (run_dir / "evaluation_artifacts.json").write_text(json.dumps(artifact_index, indent=2, sort_keys=True) + "\n")
@@ -73,7 +75,7 @@ def write_harbor_artifacts(jobs_dir: Path, run_dir: Path) -> list[float]:
     return rewards
 
 
-def _write_replay_envelopes(jobs_dir: Path) -> None:
+def _write_replay_envelopes(jobs_dir: Path, *, valid_binary_scores: bool = False) -> None:
     """Project raw Harbor results onto the only verifier-safe replay boundary."""
     for result_path in sorted(jobs_dir.rglob("result.json")):
         try:
@@ -86,9 +88,23 @@ def _write_replay_envelopes(jobs_dir: Path) -> None:
         if not isinstance(task_name, str) or not isinstance(trial_name, str):
             continue
         envelope: dict[str, Any] = {"schema_version": 1, "task_name": task_name, "trial_name": trial_name}
-        reward = _reward(result)
+        reward = _reward(result, valid_binary_scores=valid_binary_scores)
+        if valid_binary_scores:
+            status, reward, _ = _trial_result(
+                result,
+                verifier_timeout_is_final_zero=False,
+                verifier_dependency_error=_verifier_dependency_error(result_path.parent) if reward != 1 else None,
+                valid_binary_scores=True,
+            )
+            envelope["evaluation_status"] = status
         if reward is not None:
-            envelope["verifier_result"] = {"rewards": {"reward": reward}}
+            fields = {"reward": reward}
+            if valid_binary_scores:
+                raw = (result.get("verifier_result") or {}).get("rewards") or {}
+                for name in ("f2p", "p2p", "f2p_passed", "p2p_passed", "f2p_total", "p2p_total", "partial"):
+                    if (value := _safe_number(raw.get(name))) is not None:
+                        fields[name] = value
+            envelope["verifier_result"] = {"rewards": fields}
         exception = result.get("exception_info")
         if isinstance(exception, dict):
             safe_exception = {
@@ -103,6 +119,32 @@ def _write_replay_envelopes(jobs_dir: Path) -> None:
                 for key in ("n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost_usd")
                 if (value := _safe_number(agent.get(key))) is not None
             }
+            if valid_binary_scores and isinstance(clock := (agent.get("metadata") or {}).get("agent_clock"), dict):
+                budget = {
+                    name: value
+                    for name in (
+                        "elapsed_s",
+                        "limit_s",
+                        "remaining_s",
+                        "wall_elapsed_s",
+                        "non_model_s",
+                        "model_wait_s",
+                        "model_reference_s",
+                        "tokens_per_second",
+                        "output_tokens",
+                        "requests",
+                    )
+                    if (value := _safe_number(clock.get(name))) is not None
+                }
+                safe_agent["n_output_tokens"] = budget.get("output_tokens")
+                safe_agent["metadata"] = {
+                    "agent_clock": {
+                        **budget,
+                        "mode": "model-rate-v1",
+                        "status": "available" if clock.get("status") == "available" else "unavailable",
+                        "timed_out": clock.get("timed_out") is True,
+                    }
+                }
             if safe_agent:
                 envelope["agent_result"] = safe_agent
         (result_path.parent / "evolve-replay.json").write_text(json.dumps(envelope, sort_keys=True) + "\n")
@@ -243,10 +285,10 @@ def _write_verifier_diagnostics(jobs_dir: Path) -> None:
         output.write_text(json.dumps(diagnostics, indent=2, sort_keys=True) + "\n")
 
 
-def _load_task_trials(jobs_dir: Path) -> list[dict[str, Any]]:
+def _load_task_trials(jobs_dir: Path, *, valid_binary_scores: bool = False) -> list[dict[str, Any]]:
     if not jobs_dir.exists():
         return []
-    verifier_timeout_is_final_zero = _verifier_timeout_is_final_zero(jobs_dir)
+    verifier_timeout_is_final_zero = not valid_binary_scores and _verifier_timeout_is_final_zero(jobs_dir)
     trials: list[dict[str, Any]] = []
     for result_path in sorted(jobs_dir.rglob("result.json")):
         try:
@@ -260,11 +302,13 @@ def _load_task_trials(jobs_dir: Path) -> list[dict[str, Any]]:
         if not isinstance(task_name, str) or not isinstance(trial_name, str):
             continue
         trial_dir = result_path.parent
-        verifier_dependency_error = None if (_reward(result) or 0.0) > 0.0 else _verifier_dependency_error(trial_dir)
+        reward = _reward(result, valid_binary_scores=valid_binary_scores)
+        verifier_dependency_error = None if (reward or 0.0) > 0.0 else _verifier_dependency_error(trial_dir)
         status, reward, owner = _trial_result(
             result,
             verifier_timeout_is_final_zero=verifier_timeout_is_final_zero,
             verifier_dependency_error=verifier_dependency_error,
+            valid_binary_scores=valid_binary_scores,
         )
         if status == "timeout" and owner == "benchmark_agent" and _network_only_timeout(trial_dir):
             status, reward, owner = "infrastructure_failed", None, "agent_runtime"
@@ -338,8 +382,10 @@ def _scoring_rewards(trials: list[dict[str, Any]]) -> list[float]:
     return [float(entry["reward"]) for entry in trials if entry["reward"] is not None]
 
 
-def _reward(result: dict[str, Any]) -> float | None:
+def _reward(result: dict[str, Any], *, valid_binary_scores: bool = False) -> float | None:
     reward = ((result.get("verifier_result") or {}).get("rewards") or {}).get("reward")
+    if valid_binary_scores and (result.get("reward_valid") is not True or reward not in (0, 1)):
+        return None
     return float(reward) if isinstance(reward, (int, float)) and not isinstance(reward, bool) else None
 
 
@@ -394,6 +440,7 @@ def _trial_result(
     *,
     verifier_timeout_is_final_zero: bool,
     verifier_dependency_error: str | None = None,
+    valid_binary_scores: bool = False,
 ) -> tuple[str, float | None, str]:
     if verifier_dependency_error:
         return "infrastructure_failed", None, "evaluator"
@@ -411,7 +458,7 @@ def _trial_result(
         if candidate_error_code(exception):
             return "candidate_invalid", None, "candidate"
         return "infrastructure_failed", None, "ambiguous"
-    reward = _reward(result)
+    reward = _reward(result, valid_binary_scores=valid_binary_scores)
     if reward is not None:
         return "benchmark_complete", reward, "benchmark"
     return "infrastructure_failed", None, "evaluator"

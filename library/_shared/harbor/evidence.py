@@ -16,6 +16,7 @@ from typing import Any
 from evolve.integrations.harbor._time_budget import execution_time_budget
 
 _INFRA_EXCEPTION_MARKERS = (
+    "clockmetering",
     "infrastructure",
     "verifier",
     "environment",
@@ -116,6 +117,8 @@ def _reward(payload: dict[str, Any], trial_dir: Path) -> float | None:
     reward = rewards.get("reward") if isinstance(rewards, dict) else None
     if isinstance(reward, (int, float)) and not isinstance(reward, bool):
         return float(reward)
+    if "evaluation_status" in payload:
+        return None
     reward_path = trial_dir / "verifier" / "reward.txt"
     try:
         return float(reward_path.read_text().strip()) if reward_path.exists() else None
@@ -570,7 +573,9 @@ def collect_cases(
             reward=reward,
             trajectory=trajectory,
         )
-        native = _read_json(trial_dir / "result.json") if result_path.name == "evolve-replay.json" else payload
+        native = (
+            (_read_json(trial_dir / "result.json") or payload) if result_path.name == "evolve-replay.json" else payload
+        )
         task_file = tasks_dir / str(payload["task_name"]).rsplit("/", 1)[-1] / "task.toml" if tasks_dir else None
         evidence["execution"]["time_budget"] = execution_time_budget(
             native.get("config") or {}, task_file, _duration_seconds(native.get("agent_execution")), exception_type
@@ -586,7 +591,9 @@ def collect_cases(
                 "trial_name": str(payload.get("trial_name")),
                 "task_name": str(payload.get("task_name")),
                 "reward": reward,
-                "outcome": _outcome(reward, exception_type, pass_threshold),
+                "outcome": "infra_error"
+                if payload.get("evaluation_status") == "infrastructure_failed"
+                else _outcome(reward, exception_type, pass_threshold),
                 "instruction": instruction,
                 **evidence,
                 "agent_messages": details["agent_messages"],

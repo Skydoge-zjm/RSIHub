@@ -1076,6 +1076,47 @@ def test_score_parser_accepts_complete_final_vector_after_nonzero_harbor_exit(tm
     assert metrics["completed_trials"] == 2
 
 
+def test_binary_scoring_keeps_verifier_errors_missing(tmp_path: Path) -> None:
+    evaluator = tmp_path / "evaluator"
+    evaluator.mkdir()
+    _write_evaluator_helpers(evaluator)
+    (evaluator / "eval.env").write_text("EVOLVE_HARBOR_EXPECTED_TRIALS=3\nEVOLVE_HARBOR_VALID_BINARY_SCORES=1\n")
+    jobs = tmp_path / "jobs"
+    job = jobs / "job"
+    job.mkdir(parents=True)
+    (job / "config.json").write_text(json.dumps({"retry": {"max_retries": 1, "exclude_exceptions": []}}))
+    for name, reward, error in (("pass", 1, None), ("invalid", -1, None), ("timeout", 0, "VerifierTimeoutError")):
+        trial = job / name
+        trial.mkdir()
+        (trial / "result.json").write_text(
+            json.dumps(
+                {
+                    "task_name": name,
+                    "trial_name": name,
+                    "reward_valid": error is None,
+                    "agent_result": {"cost_usd": 0},
+                    "verifier_result": {"rewards": {"reward": reward}},
+                    "exception_info": {"exception_type": error} if error else None,
+                }
+            )
+        )
+    run = tmp_path / "run"
+    result = subprocess.run(
+        [sys.executable, str(evaluator / "parse_score.py"), str(jobs), str(run), "0"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 3, result.stderr
+    tasks = json.loads((run / "task_vector.json").read_text())["tasks"]
+    assert tasks["pass"]["trials"][0]["reward"] == 1.0
+    for name in ("invalid", "timeout"):
+        assert tasks[name]["trials"][0]["reward"] is None
+        assert tasks[name]["trials"][0]["status"] == "infrastructure_failed"
+        replay = json.loads((job / name / "evolve-replay.json").read_text())
+        assert "verifier_result" not in replay
+
+
 def test_score_parser_prefers_expected_trials_env_over_full_task_split(tmp_path: Path) -> None:
     evaluator = tmp_path / "evaluator"
     evaluator.mkdir()

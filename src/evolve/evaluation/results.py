@@ -173,6 +173,7 @@ def classify_evaluation(
     expected_trials: int,
     partial_floor: float = 1.0,
     benchmark_timeout_is_zero: bool = False,
+    score_over_valid_trials: bool = False,
     setup_outcome: Outcome | None = None,
     setup_reason: str | None = None,
     **values: Any,
@@ -223,8 +224,9 @@ def classify_evaluation(
         outcome, reason = Outcome.INFRASTRUCTURE_FAILED, "insufficient scoreable trial evidence"
     else:
         outcome, reason = Outcome.TIMEOUT, "non-scoreable timeout"
+    denominator = len(scoreable) if score_over_valid_trials else expected_trials
     score = (
-        sum(float(trial.reward) for trial in scoreable if trial.reward is not None) / expected_trials
+        sum(float(trial.reward) for trial in scoreable if trial.reward is not None) / denominator
         if outcome is Outcome.BENCHMARK_COMPLETE
         else None
     )
