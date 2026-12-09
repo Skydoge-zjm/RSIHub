@@ -235,6 +235,10 @@ def write_configs(
             raise SystemExit("Use a new run directory for a different model or timing protocol.")
         if previous.get("model_selection") != selected:
             raise SystemExit("The provider or API model differs from the recorded run. Use a new run directory.")
+        if previous.get("max_transport_attempts", 4) != selection.max_transport_attempts:
+            raise SystemExit(
+                "The provider's transport retry setting differs from the recorded run. Use a new run directory."
+            )
         if (
             previous.get("reasoning_effort"),
             previous.get("tokens_per_second"),
@@ -264,6 +268,7 @@ def write_configs(
         "model": model,
         "model_context_window": profile.context_window,
         "model_max_output_tokens": profile.max_output_tokens,
+        "max_transport_attempts": selection.max_transport_attempts,
         "reasoning_effort": effort,
         "target": "Codex CLI 0.173.0",
         "repetitions_per_task": 1,
@@ -312,6 +317,7 @@ async def run_one(key: str, run_root: Path, plan: dict, selection: ModelSelectio
         "RSIHUB_CLOCK_UPSTREAM": selection.base_url,
         "RSIHUB_CLOCK_CREDENTIAL": selection.api_key,
         "RSIHUB_CLOCK_API_MODEL": selection.api_model,
+        "RSIHUB_CLOCK_MAX_TRANSPORT_ATTEMPTS": str(selection.max_transport_attempts),
         "RSIHUB_CLOCK_PROXY": proxy,
         "RSIHUB_CLOCK_JOURNAL": str(run_root / f"{key}.model.jsonl"),
         "PYTHONDONTWRITEBYTECODE": "1",

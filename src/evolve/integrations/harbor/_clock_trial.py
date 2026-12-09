@@ -16,6 +16,7 @@ from harbor.verifier.verifier import VerifierOutputParseError
 
 from ._clock_gateway import ClockGateway
 from ._model_clock import MODE, MODEL_PROFILES, ClockExpired, ClockMeteringError, ModelClock
+from ._model_selection import DEFAULT_MAX_TRANSPORT_ATTEMPTS
 
 
 class ToolEvents:
@@ -144,6 +145,12 @@ class ClockedSingleStepTrial(SingleStepTrial):
                     self.paths.trial_dir / "model-clock.jsonl",
                     Path(journal) if (journal := os.getenv("RSIHUB_CLOCK_JOURNAL")) else None,
                     api_model=os.getenv("RSIHUB_CLOCK_API_MODEL"),
+                    max_transport_attempts=int(
+                        os.getenv(
+                            "RSIHUB_CLOCK_MAX_TRANSPORT_ATTEMPTS",
+                            str(DEFAULT_MAX_TRANSPORT_ATTEMPTS),
+                        )
+                    ),
                 )
                 runner = web.AppRunner(self._relay.app(), access_log=None, shutdown_timeout=1)
                 await runner.setup()

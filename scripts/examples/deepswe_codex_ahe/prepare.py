@@ -96,6 +96,8 @@ def prepare(experiment: Path, workspace: Path) -> None:
         "providers_file": str(providers_file),
         "target": target.receipt(),
         "meta": meta.receipt(),
+        "target_max_transport_attempts": target.max_transport_attempts,
+        "meta_max_transport_attempts": meta.max_transport_attempts,
         "clock_proxy": f"http://{relay['upstream_host']}:{relay['upstream_port']}",
         "meta_proxy": network["proxy_url"],
     }

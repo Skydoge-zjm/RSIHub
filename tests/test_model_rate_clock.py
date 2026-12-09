@@ -6,7 +6,7 @@ import sys
 import tomllib
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientConnectionError, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from evolve.integrations.harbor._clock_gateway import ClockGateway
@@ -205,6 +205,40 @@ def test_uncertified_or_exhausting_response_never_releases_action(tmp_path, usag
                 assert res.status == 409
                 assert "function_call" not in await res.text()
                 assert isinstance(gate.clock.error, exc)
+
+    asyncio.run(test())
+
+
+def test_gateway_retries_five_times_per_transport_route(tmp_path, monkeypatch):
+    async def test():
+        attempted_routes = []
+        delays = []
+
+        class FailingClient:
+            async def post(self, *args, proxy=None, **kwargs):
+                attempted_routes.append(proxy)
+                raise ClientConnectionError("upstream unavailable")
+
+        async def skip_delay(seconds):
+            delays.append(seconds)
+
+        monkeypatch.setattr("evolve.integrations.harbor._clock_gateway.asyncio.sleep", skip_delay)
+        gateway = ClockGateway(
+            FailingClient(),
+            "https://model.example/v1",
+            "mock",
+            "http://proxy.example",
+            tmp_path / "requests.jsonl",
+            max_transport_attempts=10,
+        )
+
+        with pytest.raises(ClientConnectionError, match="upstream unavailable"):
+            await gateway.open_response(BODY, 1)
+
+        assert attempted_routes == [None, "http://proxy.example"] * 5
+        events = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
+        assert [event["attempt"] for event in events] == list(range(1, 11))
+        assert len(delays) == 9
 
     asyncio.run(test())
 

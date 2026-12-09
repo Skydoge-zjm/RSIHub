@@ -18,6 +18,7 @@ api_key = "direct-test-secret"
 [providers.relay]
 base_url = "https://relay.example/v1"
 api_key = "relay-test-secret"
+max_transport_attempts = 10
 """,
         encoding="utf-8",
     )
@@ -52,6 +53,8 @@ api_model = "relay/terra"
         "relay/terra",
     )
     assert direct.clock_model == relay.clock_model == model
+    assert direct.max_transport_attempts == 4
+    assert relay.max_transport_attempts == 10
 
     experiment = tmp_path / "codex-baseline.toml"
     monkeypatch.setattr(campaign, "TASK_ROOT", tmp_path)
@@ -81,6 +84,7 @@ api_model = "relay/terra"
         assert receipt["model_selection"] == selection.receipt()
         assert receipt["tokens_per_second"] == 37
         assert receipt["model_max_output_tokens"] == 32768
+        assert receipt["max_transport_attempts"] == selection.max_transport_attempts
         agent = json.loads(config)["agents"][0]
         assert agent["model_name"] == f"openai/{model}"
         assert agent["env"]["MODEL_CONTEXT_WINDOW"] == "131072"
@@ -118,3 +122,17 @@ api_key = "test-secret"
         select_model(providers, info, "missing", "luna")
     with pytest.raises(ValueError, match="missing under provider"):
         select_model(providers, info, "working", "terra")
+
+
+@pytest.mark.parametrize("attempts", [0, -1, True, 1.5, "10"])
+def test_provider_transport_attempts_must_be_a_positive_integer(tmp_path, attempts):
+    providers = tmp_path / "providers.toml"
+    providers.write_text(
+        f'[providers.test]\nbase_url="https://example.test/v1"\n'
+        f'api_key="secret"\nmax_transport_attempts={json.dumps(attempts)}\n',
+        encoding="utf-8",
+    )
+    info = {"models": {"test": {"model": {}}}}
+
+    with pytest.raises(ValueError, match=r"providers\.test\.max_transport_attempts"):
+        select_model(providers, info, "test", "model")

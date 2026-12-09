@@ -259,7 +259,11 @@ runner and copy `src/evolve/integrations/harbor/model_info.toml` as the
 model configuration.
 
 `providers.toml` holds the Responses API `base_url` and `api_key`
-for each provider under `[providers.<provider>]`.
+for each provider under `[providers.<provider>]`. It can also set
+`max_transport_attempts`, the total number of upstream requests for one model
+call. The default is four. When a proxy is configured, requests alternate
+between direct and proxy routes, so a value of ten gives each route five
+attempts. The selected value is recorded with the run and in request telemetry.
 `model_info.toml` registers local aliases under `[models.<provider>.<alias>]`.
 For model names containing periods, quote the name in the TOML table path.
 `api_model` selects a different ID for the upstream API. `clock_model`

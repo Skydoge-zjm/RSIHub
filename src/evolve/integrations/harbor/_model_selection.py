@@ -12,6 +12,7 @@ from evolve.git import git
 from evolve.runtime.config import model_endpoint_digest, normalize_model_endpoint
 
 _ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+DEFAULT_MAX_TRANSPORT_ATTEMPTS = 4
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class ModelSelection:
     api_model: str
     base_url: str
     api_key: str = field(repr=False)
+    max_transport_attempts: int = DEFAULT_MAX_TRANSPORT_ATTEMPTS
 
     def receipt(self) -> dict[str, str | None]:
         return {
@@ -68,15 +70,30 @@ def select_model(providers_file: Path, model_info: dict, provider: str, model: s
         raise ValueError(f"Model {model!r} is missing under provider {provider!r} in model_info.toml.")
 
     provider_label, model_label = f"providers.{provider}", f"models.{provider}.{model}"
-    if set(provider_config) - {"base_url", "api_key"}:
-        raise ValueError(f"{provider_label} accepts only base_url and api_key.")
+    if set(provider_config) - {"base_url", "api_key", "max_transport_attempts"}:
+        raise ValueError(f"{provider_label} accepts only base_url, api_key and max_transport_attempts.")
     if set(model_config) - {"api_model", "clock_model"}:
         raise ValueError(f"{model_label} accepts only api_model and clock_model.")
     base_url = required_text(provider_config.get("base_url"), f"{provider_label}.base_url")
     api_key = required_text(provider_config.get("api_key"), f"{provider_label}.api_key")
+    max_transport_attempts = provider_config.get("max_transport_attempts", DEFAULT_MAX_TRANSPORT_ATTEMPTS)
+    if (
+        not isinstance(max_transport_attempts, int)
+        or isinstance(max_transport_attempts, bool)
+        or max_transport_attempts < 1
+    ):
+        raise ValueError(f"{provider_label}.max_transport_attempts must be a positive integer.")
     clock_model = required_text(model_config.get("clock_model", model), f"{model_label}.clock_model")
     api_model = required_text(model_config.get("api_model", model), f"{model_label}.api_model")
-    return ModelSelection(provider, model, clock_model, api_model, normalize_model_endpoint(base_url), api_key)
+    return ModelSelection(
+        provider,
+        model,
+        clock_model,
+        api_model,
+        normalize_model_endpoint(base_url),
+        api_key,
+        max_transport_attempts,
+    )
 
 
 def legacy_model(env_path: Path, model: str) -> ModelSelection:
@@ -102,6 +119,9 @@ def clock_workspace_environment(workspace: Path) -> dict[str, str]:
         selected = select_model(providers, model_info, expected["provider"], expected["model"])
         if selected.receipt() != expected:
             raise ValueError(f"Live {role} provider endpoint differs from the frozen experiment")
+        expected_attempts = pin.get(f"{role}_max_transport_attempts", selected.max_transport_attempts)
+        if selected.max_transport_attempts != expected_attempts:
+            raise ValueError(f"Live {role} transport retry setting differs from the frozen experiment")
         roles[role] = selected
     target, meta = roles["target"], roles["meta"]
     return {
@@ -111,6 +131,7 @@ def clock_workspace_environment(workspace: Path) -> dict[str, str]:
         "RSIHUB_CLOCK_UPSTREAM": target.base_url,
         "RSIHUB_CLOCK_CREDENTIAL": target.api_key,
         "RSIHUB_CLOCK_API_MODEL": target.api_model,
+        "RSIHUB_CLOCK_MAX_TRANSPORT_ATTEMPTS": str(target.max_transport_attempts),
         "RSIHUB_CLOCK_PROXY": pin["clock_proxy"],
         "RSIHUB_META_BASE_URL": meta.base_url,
         "RSIHUB_META_API_KEY": meta.api_key,

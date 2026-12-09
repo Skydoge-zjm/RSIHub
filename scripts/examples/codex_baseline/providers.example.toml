@@ -4,7 +4,13 @@
 [providers.deepseek-official]
 base_url = ""
 api_key = ""
+# Optional. Defaults to 4 total requests. With a proxy configured, set to 10
+# for five direct attempts and five proxy attempts.
+# max_transport_attempts = 10
 
 [providers.gpt-relay]
 base_url = ""
 api_key = ""
+# Optional. Defaults to 4 total requests. With a proxy configured, set to 10
+# for five direct attempts and five proxy attempts.
+# max_transport_attempts = 10

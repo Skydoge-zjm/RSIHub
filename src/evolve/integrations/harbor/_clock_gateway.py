@@ -13,6 +13,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientResponse, ClientSession, web
 
 from ._model_clock import ClockExpired, ClockMeteringError, ModelClock
+from ._model_selection import DEFAULT_MAX_TRANSPORT_ATTEMPTS
 
 _REQUESTS = count(1)
 
@@ -28,7 +29,14 @@ class ClockGateway:
         suite_journal: Path | None = None,
         *,
         api_model: str | None = None,
+        max_transport_attempts: int = DEFAULT_MAX_TRANSPORT_ATTEMPTS,
     ):
+        if (
+            not isinstance(max_transport_attempts, int)
+            or isinstance(max_transport_attempts, bool)
+            or max_transport_attempts < 1
+        ):
+            raise ValueError("max_transport_attempts must be a positive integer")
         self.client = client
         self.endpoint = upstream.rstrip("/") + "/responses"
         self.headers = {"Authorization": "Bearer " + api_key, "api-key": api_key, "Accept-Encoding": "identity"}
@@ -36,6 +44,7 @@ class ClockGateway:
         self.journal = journal
         self.suite_journal = suite_journal
         self.api_model = api_model
+        self.max_transport_attempts = max_transport_attempts
         self.clock: ModelClock | None = None
 
     def note(self, seq: int, event: str, **fields):
@@ -58,7 +67,10 @@ class ClockGateway:
 
     async def open_response(self, body: dict, seq: int) -> ClientResponse:
         headers = {**self.headers, "Idempotency-Key": uuid.uuid4().hex}
-        routes = (None, self.proxy, None, self.proxy) if self.proxy else (None, None)
+        # Alternate routes so an unhealthy path does not consume every attempt.
+        routes = tuple(
+            self.proxy if self.proxy and attempt % 2 else None for attempt in range(self.max_transport_attempts)
+        )
         for i, route in enumerate(routes):
             started = time.monotonic()
             route_name = "proxy" if route else "direct"
@@ -89,7 +101,7 @@ class ClockGateway:
                 if response.status not in (429, 502, 503, 504) or i + 1 == len(routes):
                     return response
                 response.close()
-            await asyncio.sleep(2**i)
+            await asyncio.sleep(min(2**i, 30))
         raise AssertionError("no upstream route")
 
     async def receive(self, body: dict, spool: tempfile.SpooledTemporaryFile, seq: int) -> tuple[dict, str | None]:
@@ -152,7 +164,15 @@ class ClockGateway:
         try:
             cap = clock.begin(body, clock.profile.max_output_tokens)
             api_model = self.api_model or clock.model
-            self.note(seq, "start", model=clock.model, api_model=api_model, effort=clock.effort, max_output_tokens=cap)
+            self.note(
+                seq,
+                "start",
+                model=clock.model,
+                api_model=api_model,
+                effort=clock.effort,
+                max_output_tokens=cap,
+                max_transport_attempts=self.max_transport_attempts,
+            )
             body["model"] = api_model
             body["max_output_tokens"] = cap
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as spool:
