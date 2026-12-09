@@ -14,6 +14,7 @@ from harbor.utils.templating import render_prompt_template
 
 from evolve.integrations.harbor.codex_candidate import ResponsesCodexAgent
 
+from ._clock_gateway import CODEX_STREAM_IDLE_TIMEOUT_MS
 from ._codex_options import CodexCompactionOptions
 
 BRIDGE_START = """set -eu
@@ -96,6 +97,10 @@ git -c safe.directory=/app rev-parse HEAD
 class CodexTarget(ResponsesCodexAgent):
     def build_cli_flags(self) -> str:
         values = []
+        if self._get_env("RSIHUB_AGENT_CLOCK") == "model-rate-v1":
+            values.append(f"-c model_providers.evolve_http.stream_idle_timeout_ms={CODEX_STREAM_IDLE_TIMEOUT_MS}")
+            values.append("-c model_providers.evolve_http.request_max_retries=0")
+            values.append("-c model_providers.evolve_http.stream_max_retries=0")
         if context_window := self._get_env("MODEL_CONTEXT_WINDOW"):
             values.append(f"-c model_context_window={context_window}")
         if model_catalog := self._get_env("MODEL_CATALOG_JSON"):

@@ -8,14 +8,29 @@ import uuid
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
-from urllib.parse import quote
 
-from aiohttp import ClientError, ClientResponse, ClientSession, web
+from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout, web
 
 from ._model_clock import ClockExpired, ClockMeteringError, ModelClock
 from ._model_selection import DEFAULT_MAX_TRANSPORT_ATTEMPTS
 
 _REQUESTS = count(1)
+_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
+UPSTREAM_REQUEST_LIMIT_S = 6 * 3600
+UPSTREAM_IDLE_TIMEOUT_S = 240
+CODEX_STREAM_IDLE_TIMEOUT_MS = (UPSTREAM_REQUEST_LIMIT_S + 300) * 1000
+_PROGRESS_EVENTS = {
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.output_item.done",
+    "response.content_part.added",
+    "response.content_part.done",
+}
+
+
+class _RetryableUpstreamFailure(ClockMeteringError):
+    """An upstream attempt stopped before a usable response arrived."""
 
 
 class ClockGateway:
@@ -31,11 +46,7 @@ class ClockGateway:
         api_model: str | None = None,
         max_transport_attempts: int = DEFAULT_MAX_TRANSPORT_ATTEMPTS,
     ):
-        if (
-            not isinstance(max_transport_attempts, int)
-            or isinstance(max_transport_attempts, bool)
-            or max_transport_attempts < 1
-        ):
+        if type(max_transport_attempts) is not int or max_transport_attempts < 1:
             raise ValueError("max_transport_attempts must be a positive integer")
         self.client = client
         self.endpoint = upstream.rstrip("/") + "/responses"
@@ -65,88 +76,106 @@ class ClockGateway:
                 with path.open("a", encoding="utf-8") as file:
                     file.write(line)
 
-    async def open_response(self, body: dict, seq: int) -> ClientResponse:
-        headers = {**self.headers, "Idempotency-Key": uuid.uuid4().hex}
-        # Alternate routes so an unhealthy path does not consume every attempt.
-        routes = tuple(
-            self.proxy if self.proxy and attempt % 2 else None for attempt in range(self.max_transport_attempts)
-        )
-        for i, route in enumerate(routes):
-            started = time.monotonic()
-            route_name = "proxy" if route else "direct"
-            try:
-                response = await self.client.post(
-                    self.endpoint, json=body, headers=headers, proxy=route, allow_redirects=False
-                )
-            except (ClientError, OSError, TimeoutError) as exc:
-                self.note(
-                    seq,
-                    "transport",
-                    attempt=i + 1,
-                    route=route_name,
-                    error=type(exc).__name__,
-                    seconds=time.monotonic() - started,
-                )
-                if i + 1 == len(routes):
-                    raise
-            else:
-                self.note(
-                    seq,
-                    "transport",
-                    attempt=i + 1,
-                    route=route_name,
-                    status=response.status,
-                    seconds=time.monotonic() - started,
-                )
-                if response.status not in (429, 502, 503, 504) or i + 1 == len(routes):
-                    return response
-                response.close()
-            await asyncio.sleep(min(2**i, 30))
-        raise AssertionError("no upstream route")
+    async def _read_response(self, res: ClientResponse, spool, stream: bool) -> dict:
+        if not stream:
+            packet = await res.json(content_type=None)
+            if not isinstance(packet, dict):
+                raise _RetryableUpstreamFailure("upstream response is not a JSON object")
+            spool.write(json.dumps(packet).encode())
+            return packet
+        if res.content_type != "text/event-stream":
+            raise _RetryableUpstreamFailure("upstream did not return a Responses event stream")
 
-    async def receive(self, body: dict, spool: tempfile.SpooledTemporaryFile, seq: int) -> tuple[dict, str | None]:
-        response_id = None
-        with_stream = bool(body.get("stream"))
-        async with await self.open_response(body, seq) as res:
-            if res.status != 200:
-                raise ClockMeteringError(f"upstream HTTP {res.status}")
-            if not with_stream:
-                packet = await res.json(content_type=None)
-                spool.write(json.dumps(packet).encode())
-                return packet, "application/json"
-            if res.content_type != "text/event-stream":
-                raise ClockMeteringError("upstream did not return a Responses event stream")
-            # A single tool argument delta may exceed aiohttp's default readline limit.
-            carry = bytearray()
+        # A tool argument delta may exceed aiohttp's default readline limit.
+        carry = bytearray()
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(UPSTREAM_IDLE_TIMEOUT_S) as idle:
+            async for chunk in res.content.iter_any():
+                if b"data:" in carry + chunk:
+                    idle.reschedule(loop.time() + UPSTREAM_IDLE_TIMEOUT_S)
+                carry.extend(chunk)
+                lines = carry.split(b"\n")
+                carry = lines.pop()
+                for line in lines:
+                    spool.write(line + b"\n")
+                    if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
+                        continue
+                    frame = json.loads(line[5:])
+                    if not isinstance(frame, dict):
+                        raise _RetryableUpstreamFailure("upstream stream event is not a JSON object")
+                    event = frame.get("type")
+                    if isinstance(event, str) and (event in _PROGRESS_EVENTS or event.endswith((".delta", ".done"))):
+                        idle.reschedule(loop.time() + UPSTREAM_IDLE_TIMEOUT_S)
+                    if event in ("response.completed", "response.incomplete", "response.failed"):
+                        packet = frame.get("response")
+                        if not isinstance(packet, dict):
+                            raise _RetryableUpstreamFailure("terminal stream event has no response object")
+                        if packet.get("status") == "failed":
+                            raise ClockMeteringError("upstream returned a failed model response")
+                        spool.write(b"\n")
+                        return packet
+        raise _RetryableUpstreamFailure("Responses stream ended before a terminal event")
+
+    async def receive(self, body: dict, spool, seq: int) -> dict:
+        headers = {**self.headers, "Idempotency-Key": uuid.uuid4().hex}
+        stream = bool(body.get("stream"))
+        deadline = time.monotonic() + UPSTREAM_REQUEST_LIMIT_S
+        for index in range(self.max_transport_attempts):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ClockMeteringError("upstream request wall limit reached")
+            route = self.proxy if index % 2 else None
+            fields = {"attempt": index + 1, "route": "proxy" if route else "direct"}
+            phase = "response_headers"
+            started = time.monotonic()
+            timeout = ClientTimeout(
+                total=remaining,
+                sock_connect=min(25, remaining),
+                sock_read=min(UPSTREAM_IDLE_TIMEOUT_S, remaining),
+            )
+            spool.seek(0)
+            spool.truncate(0)
             try:
-                async for chunk in res.content.iter_any():
-                    carry.extend(chunk)
-                    lines = carry.split(b"\n")
-                    carry = lines.pop()
-                    for line in lines:
-                        spool.write(line + b"\n")
-                        if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
-                            continue
-                        frame = json.loads(line[5:])
-                        packet = frame.get("response") or {}
-                        response_id = packet.get("id") or response_id
-                        if frame.get("type") in ("response.completed", "response.incomplete", "response.failed"):
-                            spool.write(b"\n")
-                            return packet, "text/event-stream"
-            except (ClientError, OSError, TimeoutError):
-                if not response_id:
-                    raise
-        if response_id:
-            # An interrupted stream can still have a certified terminal usage record.
-            # Missing stream events cannot be safely reconstructed for Codex.
-            async with self.client.get(
-                f"{self.endpoint}/{quote(response_id, safe='')}", headers=self.headers, allow_redirects=False
-            ) as res:
-                if res.status == 200:
-                    packet = await res.json(content_type=None)
-                    if packet.get("id") == response_id and packet.get("status") in ("completed", "incomplete"):
-                        return packet, None
-        raise ClockMeteringError("Responses stream ended without certified terminal usage")
+                # A peer may keep a request alive with comments without ever sending headers.
+                async with asyncio.timeout(UPSTREAM_IDLE_TIMEOUT_S):
+                    response = await self.client.post(
+                        self.endpoint,
+                        json=body,
+                        headers=headers,
+                        proxy=route,
+                        allow_redirects=False,
+                        timeout=timeout,
+                    )
+                async with response as res:
+                    self.note(seq, "transport", status=res.status, seconds=time.monotonic() - started, **fields)
+                    phase = "http_status"
+                    if res.status in _RETRYABLE_STATUSES:
+                        raise _RetryableUpstreamFailure(f"upstream HTTP {res.status}")
+                    if res.status != 200:
+                        raise ClockMeteringError(f"upstream HTTP {res.status}")
+                    phase = "response_body"
+                    packet = await self._read_response(res, spool, stream)
+                    usage = packet.get("usage")
+                    output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+                    if packet.get("status") == "failed":
+                        raise ClockMeteringError("upstream returned a failed model response")
+                    if packet.get("status") in ("completed", "incomplete") and (
+                        type(output_tokens) is not int or not 0 <= output_tokens <= body["max_output_tokens"]
+                    ):
+                        raise _RetryableUpstreamFailure("upstream response lacks valid output token usage")
+                    return packet
+            except (_RetryableUpstreamFailure, ClientError, OSError, TimeoutError, ValueError) as exc:
+                error = str(exc) if isinstance(exc, _RetryableUpstreamFailure) else type(exc).__name__
+                if phase == "response_headers":
+                    self.note(seq, "transport", error=error, seconds=time.monotonic() - started, **fields)
+                remaining = deadline - time.monotonic()
+                delay = 2 ** min(index, 4)
+                retrying = index + 1 < self.max_transport_attempts and remaining > delay
+                self.note(seq, "attempt_failed", phase=phase, error=error, retrying=retrying, **fields)
+                if not retrying:
+                    raise ClockMeteringError(f"upstream {phase} failed after {index + 1} attempt(s): {error}") from exc
+                await asyncio.sleep(delay)
+        raise AssertionError("positive attempt limit must return or raise")
 
     async def inference(self, req: web.Request) -> web.StreamResponse:
         if req.headers.get("Authorization") != "Bearer trial-local" and req.headers.get("api-key") != "trial-local":
@@ -159,6 +188,7 @@ class ClockGateway:
         packet = {}
         response = None
         settled = False
+        phase = "request"
         seq = next(_REQUESTS)
         started = time.monotonic()
         try:
@@ -175,20 +205,26 @@ class ClockGateway:
             )
             body["model"] = api_model
             body["max_output_tokens"] = cap
+            phase = "upstream"
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as spool:
                 if body.get("stream"):
                     response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+                    phase = "downstream"
                     await response.prepare(req)
+                    phase = "upstream"
                 receive = asyncio.create_task(self.receive(body, spool, seq))
                 try:
                     while response is not None and not receive.done():
                         await asyncio.wait((receive,), timeout=10)
                         if not receive.done():
+                            phase = "downstream"
                             await response.write(b": waiting for certified model output\n\n")
-                    packet, content_type = await receive
+                            phase = "upstream"
+                    packet = await receive
                 finally:
                     receive.cancel()
                     await asyncio.gather(receive, return_exceptions=True)
+                phase = "settlement"
                 if packet.get("status") not in ("completed", "incomplete"):
                     raise ClockMeteringError("upstream did not complete generation")
                 clock.settle(packet.get("usage"), cap)
@@ -204,13 +240,12 @@ class ClockGateway:
                     )
                     and all(x.get("type") in ("message", "reasoning") for x in items)
                 )
-                if content_type is None:
-                    raise ClockMeteringError("usage recovered after upstream stream loss")
                 if packet["usage"]["output_tokens"] == cap and clock.remaining * clock.rate < 1:
                     clock.expire()
+                phase = "downstream"
                 spool.seek(0)
                 if response is None:
-                    response = web.StreamResponse(headers={"Content-Type": content_type})
+                    response = web.StreamResponse(headers={"Content-Type": "application/json"})
                     await response.prepare(req)
                 while chunk := spool.read(65536):
                     clock.check()
@@ -242,6 +277,7 @@ class ClockGateway:
                 seconds=time.monotonic() - started,
                 status=200 if packet else None,
                 error=str(clock.error) if clock.error else None,
+                failure_phase=phase if clock.error else None,
                 cap=cap,
                 **facts,
             )

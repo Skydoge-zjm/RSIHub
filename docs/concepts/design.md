@@ -264,6 +264,15 @@ for each provider under `[providers.<provider>]`. It can also set
 call. The default is four. When a proxy is configured, requests alternate
 between direct and proxy routes, so a value of ten gives each route five
 attempts. The selected value is recorded with the run and in request telemetry.
+The gateway reuses one idempotency key and the reserved output-token cap across
+attempts. It retries connection failures, selected transient HTTP statuses and
+responses that end before a terminal event with valid token usage. Connection
+establishment is limited to 25 seconds. Waiting for response headers and
+streaming without model progress are each limited to 240 seconds per attempt.
+The complete logical request has a six-hour wall limit. Partial streamed output
+stays buffered and is discarded when an attempt fails. Codex's stream idle limit
+exceeds the gateway wall limit, and Codex's built-in request and stream retries
+are disabled so only the gateway retries the logical call.
 `model_info.toml` registers local aliases under `[models.<provider>.<alias>]`.
 For model names containing periods, quote the name in the TOML table path.
 `api_model` selects a different ID for the upstream API. `clock_model`
@@ -296,8 +305,9 @@ budget and the stop reason. The per-trial `model-clock.jsonl` and suite-level
 provider-reported usage alongside reference-time settlements.
 A terminal assistant response and Codex's completed-turn event seal the clock.
 The result also records the full agent-phase wall time including CLI cleanup.
-A transport or metering failure has no valid reward. Budget exhaustion uses
-Harbor's usual agent timeout and verifier policy.
+A transport or metering failure after the gateway exhausts its attempts has no
+valid reward. Budget exhaustion uses Harbor's usual agent timeout and verifier
+policy.
 
 ## Versioning
 

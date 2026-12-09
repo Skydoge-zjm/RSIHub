@@ -3,13 +3,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 import pytest
 from aiohttp import ClientConnectionError, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from evolve.integrations.harbor._clock_gateway import ClockGateway
+from evolve.integrations.harbor._clock_gateway import CODEX_STREAM_IDLE_TIMEOUT_MS, ClockGateway
 from evolve.integrations.harbor._clock_trial import supervise
 from evolve.integrations.harbor._model_clock import (
     MODEL_PROFILES,
@@ -21,6 +22,7 @@ from evolve.integrations.harbor._model_clock import (
     parse_model_profiles,
 )
 from evolve.integrations.harbor._model_selection import ModelSelection
+from evolve.integrations.harbor.codex_benchmark import CodexTarget
 from scripts.examples.codex_baseline import run as campaign
 
 MODEL = "gpt-6.1-terra"
@@ -32,6 +34,24 @@ AUTH = {"Authorization": "Bearer trial-local"}
 def example_clock_profile(monkeypatch):
     # These synthetic timings use a 40 tok/s fixture even if an experimenter edits the config.
     monkeypatch.setitem(MODEL_PROFILES, MODEL, ModelProfile("high", 40, 128_000, 1_000_000))
+
+
+def test_clocked_codex_waits_for_gateway_and_leaves_retries_to_the_gateway(tmp_path):
+    agent = CodexTarget(
+        logs_dir=tmp_path,
+        version="0.173.0",
+        extra_env={
+            "OPENAI_BASE_URL": "http://127.0.0.1:18457/v1",
+            "OPENAI_API_KEY": "test-key",
+            "RSIHUB_AGENT_CLOCK": "model-rate-v1",
+        },
+    )
+
+    flags = agent.build_cli_flags()
+
+    assert f"model_providers.evolve_http.stream_idle_timeout_ms={CODEX_STREAM_IDLE_TIMEOUT_MS}" in flags
+    assert "model_providers.evolve_http.request_max_retries=0" in flags
+    assert "model_providers.evolve_http.stream_max_retries=0" in flags
 
 
 def test_worker_charges_the_launchers_rate_snapshot():
@@ -209,14 +229,16 @@ def test_uncertified_or_exhausting_response_never_releases_action(tmp_path, usag
     asyncio.run(test())
 
 
-def test_gateway_retries_five_times_per_transport_route(tmp_path, monkeypatch):
+def test_gateway_retries_ten_transport_attempts_with_one_idempotency_key(tmp_path, monkeypatch):
     async def test():
         attempted_routes = []
+        idempotency_keys = []
         delays = []
 
         class FailingClient:
-            async def post(self, *args, proxy=None, **kwargs):
+            async def post(self, *args, proxy=None, headers=None, **kwargs):
                 attempted_routes.append(proxy)
+                idempotency_keys.append(headers["Idempotency-Key"])
                 raise ClientConnectionError("upstream unavailable")
 
         async def skip_delay(seconds):
@@ -232,13 +254,133 @@ def test_gateway_retries_five_times_per_transport_route(tmp_path, monkeypatch):
             max_transport_attempts=10,
         )
 
-        with pytest.raises(ClientConnectionError, match="upstream unavailable"):
-            await gateway.open_response(BODY, 1)
+        with tempfile.SpooledTemporaryFile() as spool:
+            with pytest.raises(ClockMeteringError, match="after 10 attempt"):
+                await gateway.receive(BODY, spool, 1)
 
         assert attempted_routes == [None, "http://proxy.example"] * 5
+        assert len(set(idempotency_keys)) == 1
         events = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
-        assert [event["attempt"] for event in events] == list(range(1, 11))
+        attempts = [event for event in events if event["event"] == "transport"]
+        assert [event["attempt"] for event in attempts] == list(range(1, 11))
+        assert len([event for event in events if event["event"] == "attempt_failed"]) == 10
         assert len(delays) == 9
+
+    asyncio.run(test())
+
+
+def test_gateway_retries_a_stalled_stream_without_releasing_partial_events(tmp_path, monkeypatch):
+    async def test():
+        request_keys = []
+        request_numbers = []
+        monkeypatch.setattr("evolve.integrations.harbor._clock_gateway.UPSTREAM_IDLE_TIMEOUT_S", 0.03)
+
+        async def upstream(request):
+            request_keys.append(request.headers["Idempotency-Key"])
+            request_numbers.append(len(request_numbers) + 1)
+            pipe = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await pipe.prepare(request)
+            if request_numbers[-1] == 1:
+                partial = {
+                    "type": "response.output_item.done",
+                    "item": {"type": "function_call", "name": "exec_command"},
+                }
+                await pipe.write(b"data: " + json.dumps(partial).encode() + b"\n\n")
+                await asyncio.sleep(0.2)
+            else:
+                packet = {
+                    "id": "response-retry",
+                    "status": "completed",
+                    "usage": {"output_tokens": 1},
+                    "output": [{"type": "message", "role": "assistant", "content": []}],
+                }
+                terminal = {"type": "response.completed", "response": packet}
+                await pipe.write(b"data: " + json.dumps(terminal).encode() + b"\n\n")
+                await pipe.write_eof()
+            return pipe
+
+        app = web.Application()
+        app.router.add_post("/responses", upstream)
+        async with TestServer(app) as provider, ClientSession() as client:
+            gateway = ClockGateway(
+                client,
+                str(provider.make_url("")),
+                "mock",
+                None,
+                tmp_path / "request.jsonl",
+                max_transport_attempts=2,
+            )
+            gateway.clock = ModelClock(20, MODEL, "high", lambda: 0.0)
+            async with TestClient(TestServer(gateway.app())) as codex:
+                response = await codex.post("/v1/responses", json={**BODY, "stream": True}, headers=AUTH)
+                output = await response.text()
+
+        events = [json.loads(line) for line in (tmp_path / "request.jsonl").read_text().splitlines()]
+        retries = [event for event in events if event["event"] == "attempt_failed"]
+        assert response.status == 200
+        assert len(request_numbers) == 2
+        assert len(set(request_keys)) == 1
+        assert len(retries) == 1
+        assert retries[0]["phase"] == "response_body"
+        assert '"response.completed"' in output
+        assert "function_call" not in output
+        assert gateway.clock.snapshot()["output_tokens"] == 1
+
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize("first_status", [401, 429])
+def test_gateway_retries_transient_http_status_only(tmp_path, first_status):
+    async def test():
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.headers["Idempotency-Key"])
+            if len(calls) == 1:
+                return web.Response(status=first_status)
+            return web.json_response({"status": "completed", "usage": {"output_tokens": 1}, "output": []})
+
+        app = web.Application()
+        app.router.add_post("/responses", upstream)
+        async with TestServer(app) as provider, ClientSession() as client:
+            gateway = ClockGateway(client, str(provider.make_url("")), "mock", None, tmp_path / "request.jsonl")
+            gateway.clock = ModelClock(10, MODEL, "high", lambda: 0.0)
+            async with TestClient(TestServer(gateway.app())) as codex:
+                response = await codex.post("/v1/responses", json=BODY, headers=AUTH)
+                await response.read()
+
+        assert len(calls) == (1 if first_status == 401 else 2)
+        assert len(set(calls)) == 1
+        assert response.status == (409 if first_status == 401 else 200)
+
+    asyncio.run(test())
+
+
+def test_gateway_retries_when_response_headers_never_arrive(tmp_path, monkeypatch):
+    async def test():
+        calls = []
+        monkeypatch.setattr("evolve.integrations.harbor._clock_gateway.UPSTREAM_IDLE_TIMEOUT_S", 0.03)
+
+        async def upstream(request):
+            calls.append(request.headers["Idempotency-Key"])
+            if len(calls) == 1:
+                await asyncio.sleep(0.2)
+            return web.json_response({"status": "completed", "usage": {"output_tokens": 1}, "output": []})
+
+        app = web.Application()
+        app.router.add_post("/responses", upstream)
+        async with TestServer(app) as provider, ClientSession() as client:
+            gateway = ClockGateway(client, str(provider.make_url("")), "mock", None, tmp_path / "request.jsonl")
+            gateway.clock = ModelClock(10, MODEL, "high", lambda: 0.0)
+            async with TestClient(TestServer(gateway.app())) as codex:
+                response = await codex.post("/v1/responses", json=BODY, headers=AUTH)
+                await response.read()
+
+        events = [json.loads(line) for line in (tmp_path / "request.jsonl").read_text().splitlines()]
+        assert response.status == 200
+        assert len(calls) == 2
+        assert calls[0] == calls[1]
+        assert next(event for event in events if event["event"] == "attempt_failed")["phase"] == "response_headers"
 
     asyncio.run(test())
 
