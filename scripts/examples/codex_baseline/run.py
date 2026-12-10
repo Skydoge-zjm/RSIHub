@@ -44,7 +44,8 @@ CODEX = (
 BASE_URL = CLOCK_AGENT_URL
 SUITES = {
     "tb21": ("terminal-bench-2.1", "tb"),
-    "deepswe11": ("deepswe-1.1", "deep"),
+    # The split-specific directory contains exactly the frozen 68-task D_build set.
+    "deepswe11": ("deepswe-1.1-split-v2/build", "deep"),
 }
 
 

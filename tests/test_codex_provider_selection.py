@@ -7,6 +7,10 @@ from evolve.integrations.harbor._model_selection import read_toml, select_model
 from scripts.examples.codex_baseline import run as campaign
 
 
+def test_deepswe11_uses_the_frozen_build_split():
+    assert campaign.SUITES["deepswe11"] == ("deepswe-1.1-split-v2/build", "deep")
+
+
 def test_experiment_selects_a_provider_for_the_same_model(tmp_path, monkeypatch, capsys):
     providers = tmp_path / "providers.toml"
     providers.write_text(
